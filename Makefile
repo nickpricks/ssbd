@@ -18,7 +18,7 @@ help:
 	@echo "  passphrase  make passphrase ARGS=\"--words 4\""
 	@echo "  check       make check ARGS=\"MyP@ssw0rd\""
 	@echo "  suggest     make suggest ARGS=\"hello123\""
-	@echo "  rotate      make rotate ARGS=\"p@sSwor4 --count 5\""
+	@echo "  rotate      make rotate ARGS=\"p@sSwor4 --count 5 --intensity 3\""
 	@echo "  ssbd        make ssbd ARGS=\"p@sSwor4 --count 5\""
 	@echo "  bulk        make bulk ARGS=\"--count 10 --length 16\""
 

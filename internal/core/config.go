@@ -15,8 +15,14 @@ const (
 	DefaultPassphraseSeparator = "-"
 
 	// Rotation defaults
-	DefaultRotateCount = 1
-	MaxLengthDelta     = 3 // variants can grow or shrink by at most this many chars
+	DefaultRotateCount     = 1
+	MaxLengthDelta         = 3 // variants can grow or shrink by at most this many chars
+	MinRotateIntensity     = 1 // one character changes per variant
+	MaxRotateIntensity     = 5 // two thirds of the mutable characters change
+	DefaultRotateIntensity = MinRotateIntensity
+	// RotateRandomAttempts is how many random draws are tried per requested
+	// variant before falling back to exhaustive enumeration.
+	RotateRandomAttempts = 8
 
 	// Scoring thresholds
 	ScoreMax            = 100
@@ -109,12 +115,14 @@ type RotateConfig struct {
 	MinLength    int  // minimum variant length (0 = same as base)
 	MaxLength    int  // maximum variant length (0 = same as base)
 	StrictLength bool // when true, all variants match base length exactly (v1 behavior)
+	Intensity    int  // how much each variant changes, MinRotateIntensity..MaxRotateIntensity (0 = default)
 }
 
 // DefaultRotateConfig returns sensible defaults for password rotation.
 func DefaultRotateConfig() RotateConfig {
 	return RotateConfig{
-		Count: DefaultRotateCount,
+		Count:     DefaultRotateCount,
+		Intensity: DefaultRotateIntensity,
 	}
 }
 
@@ -122,6 +130,9 @@ func DefaultRotateConfig() RotateConfig {
 func (c *RotateConfig) Validate() error {
 	if c.Count < 1 {
 		return fmt.Errorf(MsgRotateCountInvalid, ErrInvalidConfig)
+	}
+	if c.Intensity < MinRotateIntensity || c.Intensity > MaxRotateIntensity {
+		return fmt.Errorf(MsgRotateIntensityInvalid, ErrInvalidConfig, MinRotateIntensity, MaxRotateIntensity)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"unicode"
 )
@@ -17,8 +18,9 @@ func buildReverseLeet() map[rune][]rune {
 	return m
 }
 
-// Rotate generates count distinct variants of the base password by cycling
-// leet-speak substitutions, case flips, and symbol positions through it.
+// Rotate generates count distinct variants of the base password by applying
+// case flips and leet-speak swaps at randomly chosen positions, at the default
+// intensity (one changed character per variant). Output differs between calls.
 // Each variant is guaranteed to differ from the base and from all other variants.
 // All variants have the same length as the base (v1 behavior).
 func Rotate(base string, count int) ([]string, error) {
@@ -67,26 +69,90 @@ func RotateWithConfig(base string, cfg RotateConfig) ([]string, error) {
 		if maxLen > baseLen+MaxLengthDelta {
 			maxLen = baseLen + MaxLengthDelta
 		}
+		// Bounds that pin the length to the base leave only substitutions, and
+		// only the same-length path can reach every one of those.
+		if minLen == baseLen && maxLen == baseLen {
+			variableLength = false
+		}
 	}
 
 	subMuts := findMutations(runes)
+	changes := changesForIntensity(cfg.Intensity, len(subMuts))
 
 	if variableLength {
-		return generateVariableLengthVariants(runes, base, subMuts, minLen, maxLen, cfg.Count)
+		return generateVariableLengthVariants(runes, base, subMuts, minLen, maxLen, cfg.Count, changes)
 	}
 
 	// Strict / default path: substitution-only, same length.
 	if len(subMuts) == 0 {
 		return nil, fmt.Errorf(MsgErrNoVaryPositions, ErrInvalidConstraint)
 	}
-	return generateSubstitutionVariants(runes, base, subMuts, cfg.Count)
+	return generateSubstitutionVariants(runes, base, subMuts, cfg.Count, changes)
 }
 
-// generateSubstitutionVariants is the v1 generation path: same-length, substitution-only.
-func generateSubstitutionVariants(runes []rune, base string, mutations []mutation, count int) ([]string, error) {
+// intensityFractions maps an intensity level to the fraction {numerator,
+// denominator} of mutable positions each variant changes. MinRotateIntensity
+// is absent: it always changes exactly one position.
+var intensityFractions = map[int][2]int{
+	2: {1, 6},
+	3: {1, 3},
+	4: {1, 2},
+	5: {2, 3},
+}
+
+// changesForIntensity returns how many of the given mutable positions a variant
+// changes at an intensity level. The fraction is rounded to nearest and kept
+// within [1, points]. Levels outside the known range fall back to the default.
+func changesForIntensity(level, points int) int {
+	frac, ok := intensityFractions[level]
+	if !ok || points < 1 {
+		return 1
+	}
+	changes := (points*frac[0]*2 + frac[1]) / (frac[1] * 2)
+	return min(max(changes, 1), points)
+}
+
+// randomVariant changes exactly `changes` randomly chosen mutation points of
+// base, each to a randomly chosen alternate.
+func randomVariant(base []rune, mutations []mutation, changes int) ([]rune, error) {
+	result := make([]rune, len(base))
+	copy(result, base)
+
+	picked, err := randomPermutation(len(mutations), changes)
+	if err != nil {
+		return nil, fmt.Errorf(MsgErrRandFailWrapped, ErrRandFailure, err)
+	}
+	for _, idx := range picked {
+		m := mutations[idx]
+		alt, err := cryptoRandInt(len(m.alternates))
+		if err != nil {
+			return nil, fmt.Errorf(MsgErrRandFailWrapped, ErrRandFailure, err)
+		}
+		result[m.pos] = m.alternates[alt]
+	}
+	return result, nil
+}
+
+// generateSubstitutionVariants is the same-length path. It draws random variants
+// that each change `changes` positions; if those run out before count is reached
+// (short passwords), it fills the remainder by exhaustive enumeration, which may
+// change a different number of positions.
+func generateSubstitutionVariants(runes []rune, base string, mutations []mutation, count, changes int) ([]string, error) {
 	seen := make(map[string]bool)
 	seen[base] = true
 	var variants []string
+
+	for attempt := 0; len(variants) < count && attempt < count*RotateRandomAttempts; attempt++ {
+		variant, err := randomVariant(runes, mutations, changes)
+		if err != nil {
+			return nil, err
+		}
+		key := string(variant)
+		if !seen[key] {
+			seen[key] = true
+			variants = append(variants, key)
+		}
+	}
 
 	cycle := 0
 	maxAttempts := count * len(mutations) * 4
@@ -107,7 +173,7 @@ func generateSubstitutionVariants(runes []rune, base string, mutations []mutatio
 }
 
 // generateVariableLengthVariants produces variants that may differ in length from the base.
-func generateVariableLengthVariants(runes []rune, base string, subMuts []mutation, minLen, maxLen, count int) ([]string, error) {
+func generateVariableLengthVariants(runes []rune, base string, subMuts []mutation, minLen, maxLen, count, changes int) ([]string, error) {
 	baseLen := len(runes)
 	lenMuts := findLengthMutations(runes)
 
@@ -131,8 +197,11 @@ func generateVariableLengthVariants(runes []rune, base string, subMuts []mutatio
 
 	cycle := 0
 	for len(variants) < count && cycle < maxAttempts {
-		variant, err := buildVariableLengthVariant(runes, subMuts, lenMuts, minLen, maxLen, baseLen, cycle)
+		variant, err := buildVariableLengthVariant(runes, subMuts, lenMuts, minLen, maxLen, baseLen, cycle, changes)
 		if err != nil {
+			if errors.Is(err, ErrRandFailure) {
+				return nil, err // a failing random source is fatal, not a retryable miss
+			}
 			cycle++
 			continue
 		}
@@ -155,9 +224,9 @@ func generateVariableLengthVariants(runes []rune, base string, subMuts []mutatio
 
 // buildVariableLengthVariant produces a single candidate by combining a substitution
 // cycle with a length mutation selection.
-func buildVariableLengthVariant(base []rune, subMuts []mutation, lenMuts []lengthMutation, minLen, maxLen, baseLen, cycle int) ([]rune, error) {
-	// Decompose cycle into: how many length mutations to apply (0–MaxLengthDelta),
-	// which length mutation to use, and which substitution cycle.
+func buildVariableLengthVariant(base []rune, subMuts []mutation, lenMuts []lengthMutation, minLen, maxLen, baseLen, cycle, changes int) ([]rune, error) {
+	// Decompose cycle into: how many length mutations to apply (0–MaxLengthDelta)
+	// and which length mutation to use. Substitutions are drawn at random.
 	maxGrow := min(MaxLengthDelta, maxLen-baseLen)
 	maxShrink := min(MaxLengthDelta, baseLen-minLen)
 	if maxGrow < 0 {
@@ -173,7 +242,6 @@ func buildVariableLengthVariant(base []rune, subMuts []mutation, lenMuts []lengt
 	lenSpace := max(len(lenMuts), 1)
 	deltaIdx := cycle % deltaChoices
 	lenIdx := (cycle / deltaChoices) % lenSpace
-	subCycle := cycle / (deltaChoices * lenSpace)
 
 	// Determine target delta from base length.
 	var delta int
@@ -188,7 +256,11 @@ func buildVariableLengthVariant(base []rune, subMuts []mutation, lenMuts []lengt
 	// Start with a substitution variant.
 	var current []rune
 	if len(subMuts) > 0 {
-		current = applyMutationCycle(base, subMuts, subCycle)
+		var err error
+		current, err = randomVariant(base, subMuts, changes)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		current = make([]rune, len(base))
 		copy(current, base)
@@ -413,11 +485,13 @@ func findMutations(runes []rune) []mutation {
 			}
 		}
 
-		if len(alts) > 0 {
+		// Dedup before deciding: a letter with no case pair (ß, Devanagari, CJK)
+		// offers only itself, which leaves nothing to vary.
+		if alts = dedupRunes(alts, r); len(alts) > 0 {
 			mutations = append(mutations, mutation{
 				pos:        i,
 				original:   r,
-				alternates: dedupRunes(alts, r),
+				alternates: alts,
 			})
 		}
 	}

@@ -20,10 +20,11 @@ var (
 
 const (
 	// Config
-	MsgGenLengthTooShort  = "%w: generator length must be at least 1"
-	MsgGenNoCharClass     = "%w: at least one character class must be enabled"
-	MsgPassphraseNoWords  = "%w: passphrase words must be at least 1"
-	MsgRotateCountInvalid = "%w: rotate count must be at least 1"
+	MsgGenLengthTooShort      = "%w: generator length must be at least 1"
+	MsgGenNoCharClass         = "%w: at least one character class must be enabled"
+	MsgPassphraseNoWords      = "%w: passphrase words must be at least 1"
+	MsgRotateCountInvalid     = "%w: rotate count must be at least 1"
+	MsgRotateIntensityInvalid = "%w: rotate intensity must be between %d and %d"
 
 	// Generator
 	MsgErrPasswordLength1  = "password length must be at least 1"

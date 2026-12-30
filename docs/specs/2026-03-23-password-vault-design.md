@@ -43,11 +43,11 @@ PassForge Vault adds **local-first password tracking** to PassForge's existing g
 
 ### Why Now
 
-PassForge's PLAN.md Risk Register (item 2) identifies "Users treat PassForge as a vault" as a Medium likelihood / High impact risk. Rather than fighting this expectation, we channel it into a secure, privacy-first implementation that stays true to the core principle: **passwords never leave the user's device** (unless the user explicitly opts into sync).
+The initial plan's Risk Register (`docs/plans/2026-02-24-initial-plan.md`) (item 2) identifies "Users treat PassForge as a vault" as a Medium likelihood / High impact risk. Rather than fighting this expectation, we channel it into a secure, privacy-first implementation that stays true to the core principle: **passwords never leave the user's device** (unless the user explicitly opts into sync).
 
 ### Core Tension Resolved
 
-PLAN.md line 32 states: *"Why not a server-side password store? Passwords should never leave the user's device."*
+The initial plan states, under Platform Strategy: *"Why not a server-side password store? Passwords should never leave the user's device."*
 
 The vault resolves this by:
 - **Local encryption**: All passwords encrypted with AES-256-GCM before touching disk
@@ -141,6 +141,8 @@ type RotationRef struct {
     Config     RotateConfig `json:"config"`       // the RotateConfig that produced it
 }
 ```
+
+> ⚠️ **Invalidated 2026-12-30.** Rotation is now random (`crypto/rand`, `--intensity`), so `RotateWithConfig(base, config)[n]` no longer returns the same nth variant and a `RotationRef` cannot regenerate a password. This section needs a redesign before Phase 1: either store rotated passwords encrypted like any other entry, or add a seeded, reproducible rotation mode.
 
 **Why store rotation references?**
 SSBD rotation is **deterministic**: `RotateWithConfig("base", config)[n]` always produces the same nth variant. By storing `hash(base) + cycle_index + config`, a user who remembers their base password can regenerate the exact variant without ever storing it. This is a unique capability that no other password manager offers.

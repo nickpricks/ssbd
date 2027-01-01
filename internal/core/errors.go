@@ -25,6 +25,7 @@ const (
 	MsgPassphraseNoWords      = "%w: passphrase words must be at least 1"
 	MsgRotateCountInvalid     = "%w: rotate count must be at least 1"
 	MsgRotateIntensityInvalid = "%w: rotate intensity must be between %d and %d"
+	MsgRotateMinScoreInvalid  = "%w: rotate min score must be between %d and %d"
 
 	// Generator
 	MsgErrPasswordLength1  = "password length must be at least 1"
@@ -51,6 +52,7 @@ const (
 	MsgErrNoPositions       = "%w: password has no positions that can be varied"
 	MsgErrOutsideBounds     = "%w: could not generate any variants within length bounds [%d, %d]"
 	MsgErrRequestedVariants = "%w: could only generate %d unique variants (requested %d)"
+	MsgErrMinScoreShortfall = "%w: only %d of %d requested variants scored at least %d"
 	MsgErrCannotShrinkMore  = "cannot shrink further"
 	MsgErrVariantBounds     = "variant length %d outside bounds [%d, %d]"
 	MsgErrNoCharPool        = "no char pool for mutation"

@@ -116,6 +116,7 @@ type RotateConfig struct {
 	MaxLength    int  // maximum variant length (0 = same as base)
 	StrictLength bool // when true, all variants match base length exactly (v1 behavior)
 	Intensity    int  // how much each variant changes, MinRotateIntensity..MaxRotateIntensity (0 = default)
+	MinScore     int  // variants scoring below this are discarded, ScoreMin..ScoreMax (ScoreMin = no gate)
 }
 
 // DefaultRotateConfig returns sensible defaults for password rotation.
@@ -133,6 +134,9 @@ func (c *RotateConfig) Validate() error {
 	}
 	if c.Intensity < MinRotateIntensity || c.Intensity > MaxRotateIntensity {
 		return fmt.Errorf(MsgRotateIntensityInvalid, ErrInvalidConfig, MinRotateIntensity, MaxRotateIntensity)
+	}
+	if c.MinScore < ScoreMin || c.MinScore > ScoreMax {
+		return fmt.Errorf(MsgRotateMinScoreInvalid, ErrInvalidConfig, ScoreMin, ScoreMax)
 	}
 	return nil
 }

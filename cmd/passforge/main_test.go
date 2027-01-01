@@ -231,3 +231,38 @@ func TestRotateCmd_ReadsPasswordFromStdin(t *testing.T) {
 		t.Errorf("expected trimmed base password in output: %q", out)
 	}
 }
+
+func TestRotateCmd_MinScoreFlag(t *testing.T) {
+	out := captureOutput(t, newRootCmd(), []string{"rotate", "p@sSwor4", "-n", "3", "--min-score", "40"})
+
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
+	}
+	for i, line := range lines {
+		parts := strings.SplitN(line, ": ", 2)
+		if len(parts) != 2 {
+			t.Fatalf("line %d not in 'N: variant' form: %q", i, line)
+		}
+		if got := core.Score(parts[1]).Score; got < 40 {
+			t.Errorf("line %d %q scores %d, below --min-score 40", i, parts[1], got)
+		}
+	}
+}
+
+func TestRotateCmd_MinScoreErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want error
+	}{
+		{"min score above range", []string{"rotate", "p@sSwor4", "--min-score", "101"}, core.ErrInvalidConfig},
+		{"min score below range", []string{"rotate", "p@sSwor4", "--min-score", "-1"}, core.ErrInvalidConfig},
+		{"min score out of reach", []string{"rotate", "p@sSwor4", "--min-score", "100"}, core.ErrNoVariants},
+	}
+	for _, tt := range tests {
+		if err := runExpectingError(t, tt.args); !errors.Is(err, tt.want) {
+			t.Errorf("%s: want %v, got %v", tt.name, tt.want, err)
+		}
+	}
+}

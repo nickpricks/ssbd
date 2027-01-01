@@ -276,7 +276,7 @@ func rotateCmd(jsonOutput *bool) *cobra.Command {
 		Use:     "rotate [password|-]",
 		Aliases: []string{"ssbd"},
 		Short:   "Same Same But Different — generate rotation variants of a password",
-		Long:    "Generate random variants of a password by flipping case and swapping leet-speak characters at randomly chosen positions. Each variant looks different but stays recognizable. Output differs on every run. Built for forced password rotation policies.\n\n--intensity sets how much each variant changes, from 1 (one character) to 5 (two thirds of the changeable characters).\n\nWith --min-length and --max-length, variants can grow or shrink by up to 3 characters via insertions, appends, prepends, or repeat-dropping.",
+		Long:    "Generate random variants of a password by flipping case and swapping leet-speak characters at randomly chosen positions. Each variant looks different but stays recognizable. Output differs on every run. Built for forced password rotation policies.\n\n--intensity sets how much each variant changes, from 1 (one character) to 5 (two thirds of the changeable characters).\n\n--min-score discards variants that score below the given strength (see the check command for scores).\n\nWith --min-length and --max-length, variants can grow or shrink by up to 3 characters via insertions, appends, prepends, or repeat-dropping.",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := cfg.Validate(); err != nil {
@@ -312,6 +312,7 @@ func rotateCmd(jsonOutput *bool) *cobra.Command {
 	cmd.Flags().IntVar(&cfg.MinLength, "min-length", 0, "minimum variant length (default: same as input)")
 	cmd.Flags().IntVar(&cfg.MaxLength, "max-length", 0, "maximum variant length (default: same as input)")
 	cmd.Flags().BoolVar(&cfg.StrictLength, "strict-length", false, "force all variants to match input length exactly")
+	cmd.Flags().IntVar(&cfg.MinScore, "min-score", cfg.MinScore, "discard variants that score below this, 0-100 (default: keep all)")
 
 	return cmd
 }

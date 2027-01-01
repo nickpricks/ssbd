@@ -699,3 +699,92 @@ func TestRotateConfig_ValidateCount(t *testing.T) {
 		}
 	}
 }
+
+func TestRotateConfig_ValidateMinScore(t *testing.T) {
+	for _, score := range []int{ScoreMin - 1, ScoreMax + 1} {
+		cfg := DefaultRotateConfig()
+		cfg.MinScore = score
+		if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("min score %d: want ErrInvalidConfig, got %v", score, err)
+		}
+	}
+	for _, score := range []int{ScoreMin, ScoreMax} {
+		cfg := DefaultRotateConfig()
+		cfg.MinScore = score
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("min score %d: unexpected error %v", score, err)
+		}
+	}
+}
+
+// The base scores exactly WeakThreshold and some of its single-character
+// variants score lower, so the gate has something to reject.
+func TestRotate_MinScore_EveryVariantMeetsIt(t *testing.T) {
+	base := "p@sSwor4"
+	if got := Score(base).Score; got != WeakThreshold {
+		t.Fatalf("test premise: base scores %d, want %d", got, WeakThreshold)
+	}
+	if got := Score("pasSwor4").Score; got >= WeakThreshold {
+		t.Fatalf("test premise: variant pasSwor4 scores %d, want below %d", got, WeakThreshold)
+	}
+
+	cfg := DefaultRotateConfig()
+	cfg.Count = 3
+	cfg.MinScore = WeakThreshold
+	for run := 0; run < 50; run++ {
+		variants, err := RotateWithConfig(base, cfg)
+		if err != nil {
+			t.Fatalf("run %d: unexpected error: %v", run, err)
+		}
+		assertVariants(t, base, variants, 3, len(base), len(base))
+		for _, v := range variants {
+			if got := Score(v).Score; got < cfg.MinScore {
+				t.Errorf("run %d: variant %q scores %d, below min score %d", run, v, got, cfg.MinScore)
+			}
+		}
+	}
+}
+
+// The base scores WeakThreshold, so a gate above that admits only grown variants.
+func TestRotate_MinScore_VariableLength(t *testing.T) {
+	base := "p@sSwor4"
+	cfg := DefaultRotateConfig()
+	cfg.Count = 5
+	cfg.MaxLength = len(base) + MaxLengthDelta
+	cfg.MinScore = WeakThreshold + 5
+	for run := 0; run < 20; run++ {
+		variants, err := RotateWithConfig(base, cfg)
+		if err != nil {
+			t.Fatalf("run %d: unexpected error: %v", run, err)
+		}
+		assertVariants(t, base, variants, 5, len(base), cfg.MaxLength)
+		for _, v := range variants {
+			if got := Score(v).Score; got < cfg.MinScore {
+				t.Errorf("run %d: variant %q scores %d, below min score %d", run, v, got, cfg.MinScore)
+			}
+		}
+	}
+}
+
+// A threshold no variant can reach must end with an error, not loop.
+func TestRotate_MinScore_Unreachable(t *testing.T) {
+	cfg := DefaultRotateConfig()
+	cfg.Count = 3
+	cfg.MinScore = ScoreMax
+
+	variants, err := RotateWithConfig("p@sSwor4", cfg)
+	if !errors.Is(err, ErrNoVariants) {
+		t.Fatalf("want ErrNoVariants, got %v", err)
+	}
+	if len(variants) != 0 {
+		t.Errorf("want no variants, got %q", variants)
+	}
+	if !strings.Contains(err.Error(), "scored at least 100") {
+		t.Errorf("error should name the min score, got %q", err)
+	}
+
+	cfg.MaxLength = len("p@sSwor4") + 1
+	if _, err := RotateWithConfig("p@sSwor4", cfg); !errors.Is(err, ErrNoVariants) || !strings.Contains(err.Error(), "scored at least 100") {
+		t.Errorf("variable length: want min-score ErrNoVariants, got %v", err)
+	}
+}

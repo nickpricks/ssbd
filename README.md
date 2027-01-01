@@ -53,6 +53,7 @@ passforge generate --json                  # JSON output
 | Strength scoring | 0-100 score: entropy + pattern detection + dictionary + leet-speak normalization |
 | Breach check | Optional k-anonymity check against Have I Been Pwned (only sends first 5 chars of SHA-1) |
 | Suggestion engine | Ranked suggestions to improve weak passwords |
+| Improvement | `passforge improve` builds a stronger password from a weak one: adds missing character classes and appends random characters until it scores Strong (`--min-score`, default 60); `--intensity` 1–5 sets how much of the original changes |
 | Rotation variants | **Same Same But Different** — generate password variants for forced rotation cycles |
 | Bulk generation | Generate N passwords at once, output as plain text or JSON |
 | Scriptable | Exit codes: 0 = acceptable (score ≥ 40), 1 = weak, 2 = breached, 3 = operational error |
@@ -97,7 +98,7 @@ p@sSwor4  →  P@sSwor4  →  p@sSw0r4  →  pasSwor4  →  p@$Swor4
 
 Each variant:
 - Looks different from the last (passes "must differ from previous password" checks)
-- Is not yet strength-filtered — a variant can score lower than the base (e.g. `@` → `a`). The `--min-score` gate is planned for v0.2.0
+- Is not strength-filtered by default — a variant can score lower than the base (e.g. `@` → `a`). Pass `--min-score` to discard the weak ones
 - Stays recognizable to you (same base structure, same muscle memory)
 - Is random — running the command again gives different variants, so save the one you use
 
@@ -109,6 +110,8 @@ passforge rotate "p@sSwor4" --count 12    # A full quarter of weekly rotations
 Built for the real world: standalone office machines, legacy systems with forced rotation, air-gapped environments. Secure, lazy, smart.
 
 **Intensity** — variants are random. `--intensity` / `-i` (1–5) sets how much each one changes: 1 = one character (default), 2 = a sixth, 3 = a third, 4 = half, 5 = two thirds of the changeable characters.
+
+**Minimum score** — `--min-score N` (0–100) discards variants that score below N, using the same score as `passforge check`. If fewer than `--count` variants reach N, the command fails with exit code 3; raise `--max-length` or lower N.
 
 **Variable-length variants** — with `--min-length` / `--max-length`, variants can grow or shrink by 1–3 characters via insertions, appends, prepends, or repeat-dropping. Use `--strict-length` to lock all variants to the base length.
 
@@ -146,7 +149,7 @@ passforge rotate "p@sSwor4" --count 5 --strict-length
 | **v0.1.0** | Core + CLI | 🟢 Done | Password & passphrase generation, strength scoring (entropy, patterns, dictionary, leet-speak), suggestion engine, HIBP breach check, JSON output, bulk generation, scriptable exit codes | — |
 | **v0.1.5** | Same Same But Different | 🟢 Done | Rotation variant engine (`passforge rotate` / `ssbd`), variable-length variants (`--min-length`/`--max-length`/`--strict-length`) | — |
 | **v0.1.6** | Security Hardening | 🟢 Done | Stdin/prompt password input (no process-table exposure), HIBP hard-fail on `--breach` errors, `io.LimitReader` on HIBP response, keyboard walk penalty fix, `ScoreResult.MarkBreached()` method, rune-based entropy scoring, distinct exit codes, typed errors in rotator, config `Validate()` methods | ~1 week |
-| **v0.2.0** | CLI Polish | ⚪ Planned | Password improvement command (`passforge improve`), scoring gate (`--min-score` on rotate), CI pipeline (fmt, vet, staticcheck, test matrix), GoReleaser, Homebrew tap, shell completions, expanded dictionary (~100k SecLists). The `--version` flag is done. CI workflow (vet, test -race, build) and GoReleaser config are written but have not run yet | ~1 week |
+| **v0.2.0** | CLI Polish | ⚪ Planned | CI pipeline (fmt, vet, staticcheck, test matrix), GoReleaser, Homebrew tap, shell completions, expanded dictionary (~100k SecLists). The `--version` flag, the scoring gate (`--min-score` on rotate) and the improvement command (`passforge improve`) are done. CI workflow (vet, test -race, build) and GoReleaser config are written but have not run yet | ~1 week |
 | **v0.3.0** | Password Vault | ⚪ Planned | Encrypted JSON vault (~/.passforge/vault.json.enc), AES-256-GCM + Argon2id key derivation, password history (hash-only), reuse detection, sync interface (Git default) | — |
 | **v0.4.0** | Web (Fiber) | ⚪ Planned | Fiber v3 server, JSON API (`/api/generate`, `/api/check`, `/api/suggest`), static SPA frontend (HTML + JS/htmx), real-time strength meter, embedded assets via `//go:embed`, Docker image | ~2 weeks |
 | **v0.5.0** | Desktop (Fyne) | ⚪ Planned | Fyne GUI app, Generate / Check / Suggest tabs, clipboard copy with auto-clear timer, cross-platform packaging (.app, .exe, .tar.gz) | ~2 weeks |

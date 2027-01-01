@@ -284,7 +284,7 @@ Two approaches:
 | **Surgical** | `summer2024` to `Summer2024!` | Moderate gain | High |
 | **Aggressive** | `summer2024` to `$uMm3r#2024!kQ` | Large gain | Lower |
 
-**Decision**: TBD — consider `--strength mild/medium/strong` flag
+**Decision** (2027-01-01): one command with `--intensity`/`-i` 1–5, the same scale as `rotate`. Level 1 is surgical (letter case only, plus added characters); 5 is aggressive. It stops at a target score (`--min-score`, default 60) and is random. A separate `--strength` flag was rejected: two scales for one idea. A per-level cap on added characters was rejected after measuring: `12345678`, `qwerty` and `abc` need 9–10 added characters at any level, so the cap is one constant, 12.
 
 ### Password Vault Design
 
@@ -348,10 +348,10 @@ Two approaches:
 
 ### M1.x: CLI Polish
 
-- [ ] `improve.go` — password improvement engine
+- [x] `improve.go` — password improvement engine (done 2027-01-01, except "break patterns")
   - Preserve recognizable structure, inject missing classes, extend length, break patterns
   - CLI: `passforge improve <password>`
-- [ ] Scoring gate — reject variants that fall below a configurable strength threshold
+- [x] Scoring gate — reject variants that fall below a configurable strength threshold (done 2027-01-01)
   - Filter `Rotate()` output through `Score()`, keep only variants >= threshold
   - CLI: `--min-score` flag on `rotate` command
 - [ ] Benchmarks for all algos (none exist today)

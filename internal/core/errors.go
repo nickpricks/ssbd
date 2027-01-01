@@ -14,18 +14,21 @@ var (
 	ErrInvalidConstraint = errors.New("invalid rotation constraint")
 	ErrRandFailure       = errors.New("random generation failure")
 	ErrNoVariants        = errors.New("could not generate unique variants")
+	ErrTargetUnreached   = errors.New("could not reach target score")
 )
 
 // --- ERROR MESSAGES ---
 
 const (
 	// Config
-	MsgGenLengthTooShort      = "%w: generator length must be at least 1"
-	MsgGenNoCharClass         = "%w: at least one character class must be enabled"
-	MsgPassphraseNoWords      = "%w: passphrase words must be at least 1"
-	MsgRotateCountInvalid     = "%w: rotate count must be at least 1"
-	MsgRotateIntensityInvalid = "%w: rotate intensity must be between %d and %d"
-	MsgRotateMinScoreInvalid  = "%w: rotate min score must be between %d and %d"
+	MsgGenLengthTooShort       = "%w: generator length must be at least 1"
+	MsgGenNoCharClass          = "%w: at least one character class must be enabled"
+	MsgPassphraseNoWords       = "%w: passphrase words must be at least 1"
+	MsgRotateCountInvalid      = "%w: rotate count must be at least 1"
+	MsgRotateIntensityInvalid  = "%w: rotate intensity must be between %d and %d"
+	MsgRotateMinScoreInvalid   = "%w: rotate min score must be between %d and %d"
+	MsgImproveIntensityInvalid = "%w: improve intensity must be between %d and %d"
+	MsgImproveMinScoreInvalid  = "%w: improve min score must be between %d and %d"
 
 	// Generator
 	MsgErrPasswordLength1  = "password length must be at least 1"
@@ -59,6 +62,9 @@ const (
 	MsgErrRandFailWrapped   = "%w: %v"
 	MsgErrUnsupportedGrowth = "unsupported growth mutation kind: %d"
 	MsgErrNoRepeatRuns      = "no repeat runs to drop"
+
+	// Improve
+	MsgErrTargetUnreached = "%w: reached %d, target %d (raise --intensity or lower --min-score)"
 
 	// CLI
 	MsgErrReadingStdin       = "reading stdin: %w"

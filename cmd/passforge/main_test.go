@@ -266,3 +266,50 @@ func TestRotateCmd_MinScoreErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestImproveCmd(t *testing.T) {
+	out := captureOutput(t, newRootCmd(), []string{"improve", "summer2024"})
+
+	var improved string
+	for _, line := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, "Improved: "); ok {
+			improved = rest
+		}
+	}
+	if improved == "" {
+		t.Fatalf("no 'Improved: ' line in output: %q", out)
+	}
+	if got := core.Score(improved).Score; got < core.StrongThreshold {
+		t.Errorf("improved password %q scores %d, below %d", improved, got, core.StrongThreshold)
+	}
+}
+
+func TestImproveCmd_JSON(t *testing.T) {
+	out := captureOutput(t, newRootCmd(), []string{"improve", "summer2024", "--json"})
+	for _, key := range []string{`"password"`, `"score_before"`, `"score_after"`, `"label"`} {
+		if !strings.Contains(out, key) {
+			t.Errorf("JSON output missing %s: %q", key, out)
+		}
+	}
+}
+
+func TestImproveCmd_Errors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want error
+	}{
+		{"intensity above range", []string{"improve", "abc", "-i", "9"}, core.ErrInvalidConfig},
+		{"min score above range", []string{"improve", "abc", "--min-score", "101"}, core.ErrInvalidConfig},
+		{"target out of reach", []string{"improve", "abc", "--min-score", "100"}, core.ErrTargetUnreached},
+	}
+	for _, tt := range tests {
+		err := runExpectingError(t, tt.args)
+		if !errors.Is(err, tt.want) {
+			t.Errorf("%s: want %v, got %v", tt.name, tt.want, err)
+		}
+		if errors.Is(err, core.ErrWeak) || errors.Is(err, core.ErrBreached) {
+			t.Errorf("%s: error %v would exit 1 or 2, want 3", tt.name, err)
+		}
+	}
+}

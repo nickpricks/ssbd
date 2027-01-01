@@ -26,6 +26,7 @@ passforge/
 │       ├── scorer.go              # Strength scoring engine (entropy, patterns, leet-speak)
 │       ├── dictionary.go          # Common password list (~200 entries, O(1) lookup)
 │       ├── suggester.go           # Actionable improvement suggestions
+│       ├── improve.go             # Builds a stronger password from a weak one
 │       ├── hibp.go                # Have I Been Pwned k-anonymity breach check
 │       ├── errors.go              # Centralized error constants and formatted message templates
 │       ├── wordlist.go            # EFF wordlist loader (//go:embed, sync.Once)
@@ -118,7 +119,7 @@ A central dictionary of all `Err...` base errors and `Msg...` string formatting 
 Data types, named constants (defaults, thresholds, penalties) and `Validate()` methods. Defines:
 - `GeneratorConfig` — length, character class toggles, exclusion list
 - `PassphraseConfig` — word count, separator, capitalization, number suffix
-- `RotateConfig` — count, min/max length, strict-length toggle, intensity
+- `RotateConfig` — count, min/max length, strict-length toggle, intensity, min score
 - `ScoreResult` — score, label, entropy, penalties, suggestions, breach flag
 - `LabelForScore()` — maps 0-100 score to Weak/Fair/Strong/Very Strong
 
@@ -144,6 +145,10 @@ Helper functions: `calculateEntropy()`, `characterPoolSize()`, `entropyToBaseSco
 #### `internal/core/dictionary.go`
 
 ~200 most common breached passwords stored as a Go slice, loaded into a `map[string]struct{}` on first access via `sync.Once`. Case-insensitive O(1) lookups.
+
+#### `internal/core/improve.go`
+
+`Improve(password, cfg)` — returns a stronger password built from the given one. Adds the missing character classes, then appends random characters (at most `ImproveMaxAdded`, 12) until the score reaches `ImproveConfig.MinScore`. Above intensity 1 it first applies the rotator's random case and leet swaps. Returns `ErrTargetUnreached` with the best attempt when the target is out of reach.
 
 #### `internal/core/suggester.go`
 

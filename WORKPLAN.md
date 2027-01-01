@@ -119,8 +119,8 @@ After parsing, validate a minimum word count (~7000) to catch silent data loss f
 
 The following are deferred to **M1.x / v0.2.0 (CLI Polish)**:
 
-- `improve.go` — password improvement engine (`passforge improve`)
-- Scoring gate — `--min-score` flag on `rotate`
+- `improve.go` — password improvement engine (`passforge improve`) — done 2027-01-01; does not yet break patterns (sequences, repeats, keyboard walks), it outgrows them by adding characters
+- Scoring gate — `--min-score` flag on `rotate` — done 2027-01-01
 - CI pipeline (fmt, vet, staticcheck, test matrix)
 - GoReleaser + Homebrew tap
 - Expanded dictionary (~100k SecLists)

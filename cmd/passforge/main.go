@@ -53,6 +53,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(checkCmd(&jsonOutput))
 	rootCmd.AddCommand(suggestCmd(&jsonOutput))
 	rootCmd.AddCommand(rotateCmd(&jsonOutput))
+	rootCmd.AddCommand(improveCmd(&jsonOutput))
 	rootCmd.AddCommand(bulkCmd(&jsonOutput))
 
 	return rootCmd
@@ -313,6 +314,49 @@ func rotateCmd(jsonOutput *bool) *cobra.Command {
 	cmd.Flags().IntVar(&cfg.MaxLength, "max-length", 0, "maximum variant length (default: same as input)")
 	cmd.Flags().BoolVar(&cfg.StrictLength, "strict-length", false, "force all variants to match input length exactly")
 	cmd.Flags().IntVar(&cfg.MinScore, "min-score", cfg.MinScore, "discard variants that score below this, 0-100 (default: keep all)")
+
+	return cmd
+}
+
+func improveCmd(jsonOutput *bool) *cobra.Command {
+	cfg := core.DefaultImproveConfig()
+
+	cmd := &cobra.Command{
+		Use:   "improve [password|-]",
+		Short: "Turn a weak password into a stronger one that still resembles it",
+		Long:  "Build a stronger password from the one you give. Missing character classes are added and random characters are appended, at most 12, until the score reaches --min-score. Output differs on every run.\n\n--intensity sets how much of the original changes: at 1 only letter case, so the result starts with the password you know; from 2 to 5, case and leet-speak swaps across a sixth, a third, half or two thirds of the changeable characters.",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := cfg.Validate(); err != nil {
+				return err
+			}
+
+			password, err := getPassword(args)
+			if err != nil {
+				return err
+			}
+
+			result, err := core.Improve(password, cfg)
+			if err != nil {
+				return err
+			}
+
+			if *jsonOutput {
+				return printJSON(result)
+			}
+
+			if result.Password == password {
+				fmt.Printf("Already scores %d/100 — %s. Nothing to improve.\n", result.ScoreAfter, result.Label)
+				return nil
+			}
+			fmt.Printf("Improved: %s\n", result.Password)
+			fmt.Printf("Score: %d/100 → %d/100 — %s\n", result.ScoreBefore, result.ScoreAfter, result.Label)
+			return nil
+		},
+	}
+
+	cmd.Flags().IntVarP(&cfg.Intensity, "intensity", "i", cfg.Intensity, "how much of the original changes, 1-5: 1 = letter case only, 5 = two thirds of the changeable characters")
+	cmd.Flags().IntVar(&cfg.MinScore, "min-score", cfg.MinScore, "score the improved password must reach, 0-100")
 
 	return cmd
 }

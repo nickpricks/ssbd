@@ -22,6 +22,7 @@ source disagree, the source is right.
 - [`internal/core/generator.go`](#internalcoregeneratorgo)
 - [`internal/core/scorer.go`](#internalcorescorergo)
 - [`internal/core/dictionary.go`](#internalcoredictionarygo)
+- [`internal/core/improve.go`](#internalcoreimprovego)
 - [`internal/core/suggester.go`](#internalcoresuggestergo)
 - [`internal/core/hibp.go`](#internalcorehibpgo)
 - [`internal/core/wordlist.go`](#internalcorewordlistgo)
@@ -104,10 +105,11 @@ rejects `Words < 1`.
 | `MaxLength` | `int` | maximum variant length; 0 means "same as base" |
 | `StrictLength` | `bool` | force same-length variants and ignore the bounds |
 | `Intensity` | `int` | how much each variant changes, 1–5 |
+| `MinScore` | `int` | variants scoring below this are discarded, 0–100; 0 means no gate |
 
-`DefaultRotateConfig()` returns `Count: 1, Intensity: 1`.
+`DefaultRotateConfig()` returns `Count: 1, Intensity: 1` (`MinScore` 0).
 
-`Validate()` rejects `Count < 1` and an intensity outside 1–5.
+`Validate()` rejects `Count < 1`, an intensity outside 1–5 and a min score outside 0–100.
 
 **Inconsistency to know about:** the field comment says `0 = default`, and `RotateWithConfig()`
 does treat 0 as level 1, but `Validate()` rejects 0. Code that builds a `RotateConfig{}` literal and
@@ -313,6 +315,29 @@ and one suggestion. It checks for duplicates first, so calling it twice is safe.
 The source comment says "~200"; the slice holds 195. Expanding it from SecLists is planned.
 
 ---
+
+## `internal/core/improve.go`
+
+### `Improve(password, cfg)`
+
+Returns an `ImproveResult` (`Password`, `ScoreBefore`, `ScoreAfter`, `Label`). Output is random.
+
+1. Score the password. At or above `cfg.MinScore`, return it unchanged.
+2. Above intensity 1, apply `randomVariant` over `findMutations`, with `changesForIntensity`
+   deciding how many positions change. At intensity 1 this step is skipped.
+3. `addMissingClasses`: make sure there is an uppercase letter, a lowercase letter, a digit and
+   a symbol. A missing case is fixed by flipping an existing letter only when a second letter of
+   the other case stays behind; otherwise a letter is appended. Digits and symbols are appended.
+4. Append one random character at a time and rescore, until the target is met or
+   `ImproveMaxAdded` (12) characters have been added.
+5. Below the target, return the best attempt with `ErrTargetUnreached`.
+
+At intensity 1 the original characters change only in case, so the result starts with the
+password the user typed. `Improve` does not remove sequences, repeats or keyboard walks; it
+adds enough characters to outweigh their penalty.
+
+`ImproveConfig.Validate()` rejects an intensity outside 1–5 and a min score outside 0–100.
+`DefaultImproveConfig()` returns `Intensity: 1, MinScore: 60`.
 
 ## `internal/core/suggester.go`
 
@@ -565,7 +590,7 @@ A thin Cobra shell. No business logic.
 `newRootCmd()` builds the root command with `SilenceErrors` and `SilenceUsage`, sets `Version`
 from the package variables `version`, `commit` and `date` (filled by GoReleaser through
 `-ldflags -X`; `dev`, `none`, `unknown` otherwise), and registers the global `--json` flag and
-the six subcommands. Tests use the same constructor. `main()` runs it and maps the returned
+the seven subcommands. Tests use the same constructor. `main()` runs it and maps the returned
 error to an exit code:
 
 | Error | Exit code |
@@ -601,7 +626,8 @@ Each command function takes `*bool` for the JSON flag; there is no global mutabl
 | `passphrase` | `GeneratePassphrase` | `--words/-w`, `--separator/-s`, `--capitalize`, `--number` | `passphrase` |
 | `check [password\|-]` | `Score`, optionally `HIBPChecker.IsBreached` | `--breach`, `--breach-warn-only` | the full `ScoreResult` |
 | `suggest [password\|-]` | `Score` | none | `score`, `label`, `suggestions` |
-| `rotate [password\|-]` (alias `ssbd`) | `RotateWithConfig` | `--count/-n`, `--intensity/-i`, `--min-length`, `--max-length`, `--strict-length` | `base`, `variants` |
+| `rotate [password\|-]` (alias `ssbd`) | `RotateWithConfig` | `--count/-n`, `--intensity/-i`, `--min-length`, `--max-length`, `--strict-length`, `--min-score` | `base`, `variants` |
+| `improve [password\|-]` | `Improve` | `--intensity/-i`, `--min-score` | `password`, `score_before`, `score_after`, `label` |
 | `bulk` | `Generate` × N | `--count/-n` plus every `generate` flag | `passwords` |
 
 Per-command notes:
@@ -862,9 +888,10 @@ None of these is fixed. All are listed in `WORKPLAN.md`.
 | Source | Test file | Tests | Covers |
 |---|---|---|---|
 | `generator.go` | `generator_test.go` | 12 | defaults, length, class presence, exclusion, passphrases |
-| `rotator.go` | `rotator_test.go` | 42 | same-length, length bounds, intensity, randomness, non-Latin input, helpers |
+| `rotator.go` | `rotator_test.go` | 46 | same-length, length bounds, intensity, min score, randomness, non-Latin input, helpers |
 | `scorer.go` | `scorer_test.go` | 11 | empty, common, leet, sequences, repeats, walks, bonus, labels |
 | `suggester.go` | `suggester_test.go` | 5 | short, missing classes, common, strong |
+| `improve.go` | `improve_test.go` | 9 | target reached at every intensity, missing classes, base kept at intensity 1, already strong, randomness, target out of reach, validation |
 | `wordlist.go` | `wordlist_test.go` | 2 | load, repeat load |
 | `hibp.go` | `hibp_test.go` | 0 | holds only the `NoOpChecker` double |
 | `main.go` | `main_test.go` | 8 | `ssbd` alias, JSON, rotate flags, rotate errors, stdin, `check` exit codes |
@@ -879,6 +906,8 @@ Not tested at all: `HIBPChecker`, the `bulk` command, the hidden terminal prompt
 
 | Date | Change |
 |---|---|
+| 2027-01-01 | `improve.go` and the `improve` command added: `Improve()`, `ImproveConfig`, `ImproveResult`, `ErrTargetUnreached`, `ImproveMaxAdded`. |
+| 2027-01-01 | Score gate: `RotateConfig.MinScore` and `--min-score`. Both variant generators discard candidates below the gate (`meetsMinScore`); a shortfall returns `ErrNoVariants` naming the score. |
 | 2026-12-30 | Rotation made random; `RotateConfig.Intensity` and `--intensity/-i` added. Fixed a panic on letters with no case pair. This file rewritten against the source, keyed by symbol, with measured memory figures. |
 | 2026-03-06 | Security hardening: hidden password input, centralised errors, 1 MiB cap on the HIBP response, distinct exit codes. Go 1.25 → 1.26. |
 | 2026-03-02 | Release automation files written (not yet committed or run). |

@@ -15,7 +15,7 @@ passforge/
 ├── cmd/                            # Executable entry points (one per target)
 │   ├── passforge/                  # CLI application
 │   │   ├── main.go                # Cobra command definitions, flag bindings, output formatting
-│   │   └── main_test.go           # CLI tests: ssbd alias, JSON, length flags, check exit codes
+│   │   └── main_test.go           # CLI tests: rotate/ssbd, improve, JSON, flags, errors, partial results
 │   ├── passforge-web/             # Web server (M3 — Fiber) [planned; empty dir, not tracked by git]
 │   └── passforge-desktop/         # Desktop app (M4 — Fyne) [planned; empty dir, not tracked by git]
 │
@@ -26,6 +26,7 @@ passforge/
 │       ├── scorer.go              # Strength scoring engine (entropy, patterns, leet-speak)
 │       ├── dictionary.go          # Common password list (~200 entries, O(1) lookup)
 │       ├── suggester.go           # Actionable improvement suggestions
+│       ├── improve.go             # Builds a stronger password from a weak one
 │       ├── hibp.go                # Have I Been Pwned k-anonymity breach check
 │       ├── errors.go              # Centralized error constants and formatted message templates
 │       ├── wordlist.go            # EFF wordlist loader (//go:embed, sync.Once)
@@ -96,7 +97,7 @@ passforge/
 
 #### `cmd/passforge/main.go`
 
-The CLI entry point. Defines six cobra subcommands:
+The CLI entry point. Defines seven cobra subcommands:
 
 | Command | What it does | Core function called |
 |---|---|---|
@@ -105,6 +106,7 @@ The CLI entry point. Defines six cobra subcommands:
 | `check` | Score a password's strength | `core.Score(pw)` + optional `HIBPChecker` |
 | `suggest` | Improvement suggestions | `core.Score(pw)` (includes suggestions) |
 | `rotate` / `ssbd` | Rotation variants (Same Same But Different) | `core.RotateWithConfig(pw, cfg)` |
+| `improve` | A stronger password built from the given one | `core.Improve(pw, cfg)` |
 | `bulk` | Generate N passwords | `core.Generate(cfg)` in a loop |
 
 Global flag `--json` enables JSON output on all commands. Passwords can optionally be supplied via secure stdin or interactive hidden prompt to avoid bash-history leaks. Exit codes: `0` strong, `1` weak, `2` breached, `3` operational failure.
@@ -118,7 +120,9 @@ A central dictionary of all `Err...` base errors and `Msg...` string formatting 
 Data types, named constants (defaults, thresholds, penalties) and `Validate()` methods. Defines:
 - `GeneratorConfig` — length, character class toggles, exclusion list
 - `PassphraseConfig` — word count, separator, capitalization, number suffix
-- `RotateConfig` — count, min/max length, strict-length toggle, intensity
+- `RotateConfig` — count, min/max length, strict-length toggle, intensity, min score
+- `ImproveConfig` — intensity, min score, min added
+- `ImproveResult` — password, score before and after, label, random characters added, changed
 - `ScoreResult` — score, label, entropy, penalties, suggestions, breach flag
 - `LabelForScore()` — maps 0-100 score to Weak/Fair/Strong/Very Strong
 
@@ -145,6 +149,10 @@ Helper functions: `calculateEntropy()`, `characterPoolSize()`, `entropyToBaseSco
 
 ~200 most common breached passwords stored as a Go slice, loaded into a `map[string]struct{}` on first access via `sync.Once`. Case-insensitive O(1) lookups.
 
+#### `internal/core/improve.go`
+
+`Improve(password, cfg)` — returns a stronger password built from the given one. Adds the missing character classes, then appends random characters: always `ImproveConfig.MinAdded` (12 by default), then more, up to `ImproveMaxAdded` (24) in all, while the score is below `ImproveConfig.MinScore`. Above intensity 1 it first applies the rotator's random case and leet swaps. When the target is out of reach it returns the result together with `ErrTargetUnreached`.
+
 #### `internal/core/suggester.go`
 
 `Suggest(password, result)` — examines the password and its score result, returns a list of human-readable improvement tips (missing classes, length, patterns, dictionary hits, breach warnings).
@@ -166,7 +174,7 @@ The "Same Same But Different" engine. Two public functions:
 - `Rotate(base, count)` — v1 API, same-length substitution-only variants (delegates to `RotateWithConfig` with `StrictLength: true`)
 - `RotateWithConfig(base, cfg)` — v2 API with full configuration: variable-length variants via insertions, appends, prepends, and repeat-dropping, constrained by `MinLength`/`MaxLength` (±3 chars from base)
 
-Substitution mutations hit randomly chosen positions (`crypto/rand`), with `RotateConfig.Intensity` (1–5) setting how many; mixed-radix enumeration is the fallback for short passwords. Length mutations use a two-phase pipeline (random substitution variant, then length changes) with no enumeration fallback. Characters with no alternate, including letters with no case pair, are never changed. Deduplicates against the base and all prior variants.
+Substitution mutations hit randomly chosen positions (`crypto/rand`), with `RotateConfig.Intensity` (1–5) setting how many. When that change count is used up, or none of its variants passes `MinScore`, the nearest other change counts are tried; mixed-radix enumeration then fills any gap in a small mutation space. One candidate budget bounds the search. Length mutations use a two-phase pipeline (random substitution variant, then length changes) with no enumeration fallback. Characters with no alternate, including letters with no case pair, are never changed. Deduplicates against the base and all prior variants.
 
 #### `internal/core/wordlist.go`
 
@@ -174,9 +182,10 @@ Loads the EFF Large Wordlist (7776 words) via `//go:embed`. Parses the tab-separ
 
 #### Test Files
 
-Tests live alongside the code they test. `cmd/passforge/main_test.go` covers the CLI (ssbd alias, JSON output, length and intensity flags, rotate error paths, stdin input, `check` exit codes); the rest are in `internal/core/`:
+Tests live alongside the code they test. `cmd/passforge/main_test.go` covers the CLI (ssbd alias, JSON output, length, intensity and min-score flags, rotate and improve error paths, partial results on a shortfall, stdin input, `check` exit codes); the rest are in `internal/core/`:
 - `generator_test.go` — default config, custom lengths, character classes, exclusions, invalid input, uniqueness
 - `rotator_test.go` — variant uniqueness, dedup, count validation, empty input, limited mutation points, structure preservation, variable-length growth/shrink, strict-length override, bounds validation, length mutation helpers, intensity levels, spread of random changes, enumeration fallback, non-Latin input, shortfall errors. Rotation output is random, so these assert properties (count, uniqueness, length, positions changed), never exact strings
+- `improve_test.go` — target reached, missing classes, which letter flips, base kept at intensity 1 and changed above it, guessable base still extended, growth past the minimum, target out of reach, validation, invalid UTF-8
 - `scorer_test.go` — empty passwords, common passwords, leet-speak, sequences, repeats, keyboard walks, strong passwords, length bonus, labels, generated-password-is-strong integration test
 - `suggester_test.go` — short passwords, missing classes, common passwords, strong passwords
 - `wordlist_test.go` — word count (7776), known words, idempotent loading
@@ -224,6 +233,9 @@ go install ./cmd/passforge
 
 # Get improvement suggestions
 ./passforge suggest "hello123"
+
+# Build a stronger password from a weak one (random output)
+./passforge improve "summer2024"
 
 # Bulk generate 10 passwords as JSON
 ./passforge bulk --count 10 --length 16 --json

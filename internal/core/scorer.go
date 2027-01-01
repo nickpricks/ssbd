@@ -101,32 +101,46 @@ func calculateEntropy(password string) float64 {
 	return float64(utf8.RuneCountInString(password)) * math.Log2(float64(poolSize))
 }
 
-func characterPoolSize(password string) int {
-	var hasLower, hasUpper, hasDigit, hasSymbol bool
+// charClasses records which character classes a password uses.
+type charClasses struct {
+	lower, upper, digit, symbol bool
+}
+
+// classify reports the character classes in password as Score counts them:
+// anything that is not a cased letter or a digit is a symbol, which includes
+// spaces and letters with no case. Suggest is stricter about symbols on
+// purpose (see hasSymbols), so its advice can differ.
+func classify(password string) charClasses {
+	var c charClasses
 	for _, r := range password {
 		switch {
 		case unicode.IsLower(r):
-			hasLower = true
+			c.lower = true
 		case unicode.IsUpper(r):
-			hasUpper = true
+			c.upper = true
 		case unicode.IsDigit(r):
-			hasDigit = true
+			c.digit = true
 		default:
-			hasSymbol = true
+			c.symbol = true
 		}
 	}
+	return c
+}
+
+func characterPoolSize(password string) int {
+	c := classify(password)
 
 	pool := 0
-	if hasLower {
+	if c.lower {
 		pool += 26
 	}
-	if hasUpper {
+	if c.upper {
 		pool += 26
 	}
-	if hasDigit {
+	if c.digit {
 		pool += 10
 	}
-	if hasSymbol {
+	if c.symbol {
 		pool += 31
 	}
 	return pool

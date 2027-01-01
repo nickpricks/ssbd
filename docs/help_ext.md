@@ -13,7 +13,7 @@ Reference for all third-party dependencies used by PassForge.
 
 **What it is:** The most widely used CLI framework for Go. Used by Docker, Kubernetes, Hugo, GitHub CLI, and hundreds of other tools.
 
-**What it does for us:** Provides the entire command-line interface structure — subcommands (`generate`, `check`, `suggest`, `passphrase`, `rotate`/`ssbd`, `bulk`), flag parsing (`--length`, `--json`, `--breach`), help text generation, and argument validation.
+**What it does for us:** Provides the entire command-line interface structure — subcommands (`generate`, `check`, `suggest`, `passphrase`, `rotate`/`ssbd`, `improve`, `bulk`), flag parsing (`--length`, `--json`, `--breach`), help text generation, and argument validation.
 
 **Where it's used:** `cmd/passforge/main.go`
 

@@ -11,20 +11,25 @@ var (
 
 	// Core Errors
 	ErrInvalidConfig     = errors.New("invalid configuration")
-	ErrInvalidConstraint = errors.New("invalid rotation constraint")
+	ErrInvalidConstraint = errors.New("invalid constraint")
 	ErrRandFailure       = errors.New("random generation failure")
 	ErrNoVariants        = errors.New("could not generate unique variants")
+	ErrTargetUnreached   = errors.New("could not reach target score")
 )
 
 // --- ERROR MESSAGES ---
 
 const (
 	// Config
-	MsgGenLengthTooShort      = "%w: generator length must be at least 1"
-	MsgGenNoCharClass         = "%w: at least one character class must be enabled"
-	MsgPassphraseNoWords      = "%w: passphrase words must be at least 1"
-	MsgRotateCountInvalid     = "%w: rotate count must be at least 1"
-	MsgRotateIntensityInvalid = "%w: rotate intensity must be between %d and %d"
+	MsgGenLengthTooShort       = "%w: generator length must be at least 1"
+	MsgGenNoCharClass          = "%w: at least one character class must be enabled"
+	MsgPassphraseNoWords       = "%w: passphrase words must be at least 1"
+	MsgRotateCountInvalid      = "%w: rotate count must be at least 1"
+	MsgRotateIntensityInvalid  = "%w: rotate intensity must be between %d and %d"
+	MsgRotateMinScoreInvalid   = "%w: rotate min score must be between %d and %d"
+	MsgImproveIntensityInvalid = "%w: improve intensity must be between %d and %d"
+	MsgImproveMinScoreInvalid  = "%w: improve min score must be between %d and %d"
+	MsgImproveMinAddedInvalid  = "%w: improve min added must be between 0 and %d"
 
 	// Generator
 	MsgErrPasswordLength1  = "password length must be at least 1"
@@ -51,6 +56,8 @@ const (
 	MsgErrNoPositions       = "%w: password has no positions that can be varied"
 	MsgErrOutsideBounds     = "%w: could not generate any variants within length bounds [%d, %d]"
 	MsgErrRequestedVariants = "%w: could only generate %d unique variants (requested %d)"
+	MsgErrMinScoreShortfall = "%w: only %d of %d requested variants scored at least %d (%d discarded)"
+	MsgErrInvalidUTF8       = "%w: password is not valid UTF-8"
 	MsgErrCannotShrinkMore  = "cannot shrink further"
 	MsgErrVariantBounds     = "variant length %d outside bounds [%d, %d]"
 	MsgErrNoCharPool        = "no char pool for mutation"
@@ -58,9 +65,14 @@ const (
 	MsgErrUnsupportedGrowth = "unsupported growth mutation kind: %d"
 	MsgErrNoRepeatRuns      = "no repeat runs to drop"
 
+	// Improve
+	MsgErrTargetUnreached = "%w: reached %d, target %d"
+
 	// CLI
 	MsgErrReadingStdin       = "reading stdin: %w"
 	MsgErrReadingPassword    = "reading password: %w"
 	MsgErrBreachInconclusive = "breach check inconclusive: %w"
 	MsgWarnBreachFailed      = "Warning: breach check failed: %v\n"
+	MsgWarnLowMinAdded       = "Warning: --min-added %d is below the recommended %d. If the original password can be guessed, so can most of this one.\n"
+	MsgHintLowerMinScore     = "%w (lower --min-score)"
 )

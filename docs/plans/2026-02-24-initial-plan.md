@@ -81,7 +81,7 @@ internal/core/
 
 ### 2.2 CLI (`cmd/passforge`)
 
-Built with `cobra`. Six subcommands:
+Built with `cobra`. Seven subcommands:
 
 | Command | Core function | Description |
 |---|---|---|
@@ -90,6 +90,7 @@ Built with `cobra`. Six subcommands:
 | `check` | `core.Score(pw)` + optional HIBP | Strength check |
 | `suggest` | `core.Score(pw)` → suggestions | Improvement tips |
 | `rotate` / `ssbd` | `core.RotateWithConfig(pw, cfg)` | Same Same But Different variants |
+| `improve` | `core.Improve(pw, cfg)` | A stronger password built from the given one |
 | `bulk` | `core.Generate(cfg)` in loop | Multiple passwords |
 
 - Output: plain text (default) or JSON (`--json`)
@@ -128,11 +129,11 @@ Built with `cobra`. Six subcommands:
 
 ### CI Pipeline
 
-Written, not yet run (no workflow run or `v*` tag as of 2026-12-30):
+Running: CI passed on PR #2, and the `v0.1.7` tag produced the first release on 2027-01-01:
 
 ```
 .github/workflows/ci.yml       on push / PR to main:  go vet → go test -v -race → go build
-.github/workflows/release.yml  on v* tag:             goreleaser release --clean
+.github/workflows/release.yml  on a version tag:      go vet → go test -race → goreleaser release --clean
                                (linux, darwin, windows × amd64, arm64)
 ```
 
@@ -184,6 +185,8 @@ Still planned: `go fmt` check, `staticcheck`, `govulncheck`, OS test matrix.
 
 **Re-measured 2026-12-30 (main branch, after the random-rotation change and its tests):** core coverage 84.7%, CLI coverage 47.0%, 80 test functions, no benchmarks (`make bench` runs nothing). `HIBPChecker` has no tests.
 
+**Re-measured 2027-01-02 (feature/min-score-improve working tree, after `improve`, `--min-score` and the review fixes):** core coverage 85.4%, CLI coverage 57.5%, 120 test functions.
+
 **Strengths**:
 - Cryptographically sound (crypto/rand, Fisher-Yates, k-anonymity HIBP)
 - Clean architecture (core logic fully separated from CLI)
@@ -193,7 +196,7 @@ Still planned: `go fmt` check, `staticcheck`, `govulncheck`, OS test matrix.
 **Weaknesses (at time of audit — all fixed in v0.1.6)**:
 - ~~Entropy calculation bug (symbol pool 32 vs actual 30)~~ ✅ Fixed: SymbolPoolSize corrected
 - ~~Sparse CLI test coverage~~ ✅ Fixed: CLI integration tests added
-- No CI/release pipeline *(workflows and GoReleaser config written, not yet run — v0.2.0)*
+- ~~No CI/release pipeline~~ ✅ CI ran on PR #2; GoReleaser published `v0.1.7` on 2027-01-01
 - ~~Passwords visible in process arguments~~ ✅ Fixed: stdin/prompt input via `getPassword()`
 - ~~Panic on missing embed (wordlist.go)~~ ✅ Fixed: wordlist size validation added
 
@@ -251,11 +254,11 @@ Still planned: `go fmt` check, `staticcheck`, `govulncheck`, OS test matrix.
 
 | Aspect | Personal Tool | Public Tool | PassForge Today |
 |--------|--------------|-------------|----------------|
-| Distribution | `go install` | Homebrew, Docker, Releases | Release workflow written, never run *(v0.2.0)* |
+| Distribution | `go install` | Homebrew, Docker, Releases | GitHub Releases since `v0.1.7` (2027-01-01); Homebrew and Docker open |
 | Error handling | Panics OK | Must never panic | ✅ Typed errors, no panics |
 | Security | Trust yourself | Assume hostile env | ✅ Stdin input, HIBP hard-fail |
-| Testing | Manual smoke | CI + cross-platform | Tests pass; CI workflow written, never run *(v0.2.0)* |
-| Versioning | Git tags | SemVer + changelog | No releases *(v0.2.0)* |
+| Testing | Manual smoke | CI + cross-platform | Tests pass; CI (vet, test -race, build) runs on pull requests to `main` |
+| Versioning | Git tags | SemVer + changelog | `v0.1.7` tagged and released; no CHANGELOG.md |
 
 ### Recommended Path
 
@@ -284,7 +287,7 @@ Two approaches:
 | **Surgical** | `summer2024` to `Summer2024!` | Moderate gain | High |
 | **Aggressive** | `summer2024` to `$uMm3r#2024!kQ` | Large gain | Lower |
 
-**Decision**: TBD — consider `--strength mild/medium/strong` flag
+**Decision** (2027-01-01): one command with `--intensity`/`-i` 1–5, the same scale as `rotate`. Level 1 is surgical (the original is kept, apart from one letter flipped when a case is missing, plus added characters); 5 is aggressive. It stops at a target score (`--min-score`, default 60) and is random. A separate `--strength` flag was rejected: two scales for one idea. A per-level cap on added characters was rejected after measuring: `12345678`, `qwerty` and `abc` need 9–10 added characters at level 1, so the cap was one constant, 12. A security review then showed the score alone is a poor stop rule (`summer2024` plus two random characters scores Strong), so 12 random characters are always appended by default (`--min-added`); fewer is allowed with a warning. A six-reviewer review (2027-01-02) found the cap equal to that default, so the score could never add characters; the cap is now 24 (`ImproveMaxAdded`).
 
 ### Password Vault Design
 
@@ -348,16 +351,16 @@ Two approaches:
 
 ### M1.x: CLI Polish
 
-- [ ] `improve.go` — password improvement engine
+- [x] `improve.go` — password improvement engine (done 2027-01-01, except "break patterns")
   - Preserve recognizable structure, inject missing classes, extend length, break patterns
   - CLI: `passforge improve <password>`
-- [ ] Scoring gate — reject variants that fall below a configurable strength threshold
+- [x] Scoring gate — reject variants that fall below a configurable strength threshold (done 2027-01-01)
   - Filter `Rotate()` output through `Score()`, keep only variants >= threshold
   - CLI: `--min-score` flag on `rotate` command
 - [ ] Benchmarks for all algos (none exist today)
-- [ ] CI pipeline — `ci.yml` covers vet, test -race, build; fmt, staticcheck and test matrix still open; not yet run
-- [ ] GoReleaser for cross-compiled binaries — `.goreleaser.yaml` + `release.yml` written; no release cut
-- [x] `--version` flag (done 2026-12-30, uncommitted) — add `version`/`commit`/`date` vars and `rootCmd.Version` in `main.go` (GoReleaser already passes them via ldflags)
+- [ ] CI pipeline — `ci.yml` covers vet, test -race, build and ran on PR #2; fmt, staticcheck and test matrix still open
+- [x] GoReleaser for cross-compiled binaries — `v0.1.7` released 2027-01-01 (six archives + checksums)
+- [x] `--version` flag (done 2026-12-30, released in `v0.1.7`) — add `version`/`commit`/`date` vars and `rootCmd.Version` in `main.go` (GoReleaser already passes them via ldflags)
 - [ ] `HIBPChecker` tests against an `httptest` server; `bulk` CLI test
 - [ ] Symbol pool size — reconcile scorer literal `31` with the 30-character `symbolChars`, move to a named constant
 - [ ] Fix module path (`github.com/passforge/passforge` → repo path) so `go install` works

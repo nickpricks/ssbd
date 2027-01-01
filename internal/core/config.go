@@ -20,9 +20,27 @@ const (
 	MinRotateIntensity     = 1 // one character changes per variant
 	MaxRotateIntensity     = 5 // two thirds of the mutable characters change
 	DefaultRotateIntensity = MinRotateIntensity
-	// RotateRandomAttempts is how many random draws are tried per requested
-	// variant before falling back to exhaustive enumeration.
+	// RotateRandomAttempts is how many candidates one call may examine per
+	// requested variant, on top of RotateCandidateBudget.
 	RotateRandomAttempts = 8
+	// RotateCandidateBudget is how many candidates one call may examine whatever
+	// the count. It bounds the time a score gate that few variants pass can take.
+	RotateCandidateBudget = 10000
+	// RotateStallLimit is how many random draws in a row may repeat earlier
+	// candidates before a change count is treated as used up.
+	RotateStallLimit = 200
+	// RotateLengthAttempts scales the attempts of the variable-length path by
+	// the number of substitution and length mutations.
+	RotateLengthAttempts = 6
+	// RotateMaxInserts is the most insert positions offered for length changes.
+	RotateMaxInserts = 8
+
+	// ImproveMaxAdded is the most random characters Improve appends from the
+	// full character set. Filling missing classes can add up to four more.
+	ImproveMaxAdded = 24
+	// ImproveRecommendedAdded is the default for ImproveConfig.MinAdded. Fewer
+	// leaves the result about as guessable as the original password.
+	ImproveRecommendedAdded = 12
 
 	// Scoring thresholds
 	ScoreMax            = 100
@@ -116,6 +134,7 @@ type RotateConfig struct {
 	MaxLength    int  // maximum variant length (0 = same as base)
 	StrictLength bool // when true, all variants match base length exactly (v1 behavior)
 	Intensity    int  // how much each variant changes, MinRotateIntensity..MaxRotateIntensity (0 = default)
+	MinScore     int  // variants scoring below this are discarded, ScoreMin..ScoreMax (ScoreMin = no gate)
 }
 
 // DefaultRotateConfig returns sensible defaults for password rotation.
@@ -134,7 +153,50 @@ func (c *RotateConfig) Validate() error {
 	if c.Intensity < MinRotateIntensity || c.Intensity > MaxRotateIntensity {
 		return fmt.Errorf(MsgRotateIntensityInvalid, ErrInvalidConfig, MinRotateIntensity, MaxRotateIntensity)
 	}
+	if c.MinScore < ScoreMin || c.MinScore > ScoreMax {
+		return fmt.Errorf(MsgRotateMinScoreInvalid, ErrInvalidConfig, ScoreMin, ScoreMax)
+	}
 	return nil
+}
+
+// ImproveConfig controls password improvement behavior.
+type ImproveConfig struct {
+	Intensity int // how much of the original changes, MinRotateIntensity..MaxRotateIntensity
+	MinScore  int // score the improved password must reach, ScoreMin..ScoreMax
+	MinAdded  int // random characters always appended, whatever the score, 0..ImproveMaxAdded; more follow while the score is below MinScore
+}
+
+// DefaultImproveConfig returns sensible defaults for password improvement.
+func DefaultImproveConfig() ImproveConfig {
+	return ImproveConfig{
+		Intensity: DefaultRotateIntensity,
+		MinScore:  StrongThreshold,
+		MinAdded:  ImproveRecommendedAdded,
+	}
+}
+
+// Validate ensures the improvement configuration is valid.
+func (c *ImproveConfig) Validate() error {
+	if c.Intensity < MinRotateIntensity || c.Intensity > MaxRotateIntensity {
+		return fmt.Errorf(MsgImproveIntensityInvalid, ErrInvalidConfig, MinRotateIntensity, MaxRotateIntensity)
+	}
+	if c.MinScore < ScoreMin || c.MinScore > ScoreMax {
+		return fmt.Errorf(MsgImproveMinScoreInvalid, ErrInvalidConfig, ScoreMin, ScoreMax)
+	}
+	if c.MinAdded < 0 || c.MinAdded > ImproveMaxAdded {
+		return fmt.Errorf(MsgImproveMinAddedInvalid, ErrInvalidConfig, ImproveMaxAdded)
+	}
+	return nil
+}
+
+// ImproveResult holds the output of a password improvement.
+type ImproveResult struct {
+	Password    string `json:"password"`     // the improved password
+	ScoreBefore int    `json:"score_before"` // score of the original
+	ScoreAfter  int    `json:"score_after"`  // score of Password
+	Label       string `json:"label"`        // label for ScoreAfter
+	RandomAdded int    `json:"random_added"` // random characters appended; the part of Password an attacker cannot derive from the original. Characters added to fill a missing class are not counted
+	Changed     bool   `json:"changed"`      // false when Password is the original, returned as it was
 }
 
 // ScoreResult holds the output of a password strength check.

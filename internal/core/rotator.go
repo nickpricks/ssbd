@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Reverse leet map: letter -> possible substitutions.
@@ -33,13 +34,22 @@ func Rotate(base string, count int) ([]string, error) {
 // RotateWithConfig generates variants with full configuration control.
 // When StrictLength is true or MinLength/MaxLength are both 0, it produces
 // same-length substitution-only variants (v1 behavior). When length bounds
-// are set, variants can grow or shrink by up to MaxLengthDelta chars.
+// are set, variants can grow or shrink by up to MaxLengthDelta chars. With
+// MinScore set, variants scoring below it are discarded; a shortfall returns
+// the variants found together with ErrNoVariants.
 func RotateWithConfig(base string, cfg RotateConfig) ([]string, error) {
 	if cfg.Count < 1 {
 		return nil, fmt.Errorf(MsgErrCountMin1, ErrInvalidConstraint)
 	}
 	if len(base) == 0 {
 		return nil, fmt.Errorf(MsgErrBaseEmpty, ErrInvalidConstraint)
+	}
+	// Converting invalid bytes to runes would silently rewrite the password.
+	if !utf8.ValidString(base) {
+		return nil, fmt.Errorf(MsgErrInvalidUTF8, ErrInvalidConstraint)
+	}
+	if cfg.MinScore < ScoreMin || cfg.MinScore > ScoreMax {
+		return nil, fmt.Errorf(MsgRotateMinScoreInvalid, ErrInvalidConfig, ScoreMin, ScoreMax)
 	}
 
 	runes := []rune(base)
@@ -80,14 +90,82 @@ func RotateWithConfig(base string, cfg RotateConfig) ([]string, error) {
 	changes := changesForIntensity(cfg.Intensity, len(subMuts))
 
 	if variableLength {
-		return generateVariableLengthVariants(runes, base, subMuts, minLen, maxLen, cfg.Count, changes)
+		return generateVariableLengthVariants(runes, base, subMuts, minLen, maxLen, cfg.Count, changes, cfg.MinScore)
 	}
 
 	// Strict / default path: substitution-only, same length.
 	if len(subMuts) == 0 {
 		return nil, fmt.Errorf(MsgErrNoVaryPositions, ErrInvalidConstraint)
 	}
-	return generateSubstitutionVariants(runes, base, subMuts, cfg.Count, changes)
+	return generateSubstitutionVariants(runes, base, subMuts, cfg.Count, changes, cfg.MinScore)
+}
+
+// variantSet collects distinct variants that pass the score gate, and counts
+// the work done so that a search is bounded and a shortfall can be explained.
+type variantSet struct {
+	seen     map[string]bool
+	variants []string
+	count    int // variants wanted
+	minScore int // gate; ScoreMin accepts everything without scoring
+	examined int // candidates offered, repeats included
+	budget   int // most candidates that may be examined
+	rejected int // distinct candidates the gate discarded
+}
+
+func newVariantSet(base string, count, minScore int) *variantSet {
+	return &variantSet{
+		seen:     map[string]bool{base: true},
+		count:    count,
+		minScore: minScore,
+		budget:   count*RotateRandomAttempts + RotateCandidateBudget,
+	}
+}
+
+// searching reports whether more candidates are both wanted and affordable.
+func (s *variantSet) searching() bool {
+	return len(s.variants) < s.count && s.examined < s.budget
+}
+
+// offer examines a candidate, keeps it if it is new and passes the gate, and
+// reports whether it was new.
+func (s *variantSet) offer(candidate string) bool {
+	s.examined++
+	if s.seen[candidate] {
+		return false
+	}
+	s.seen[candidate] = true
+	if s.minScore > ScoreMin && Score(candidate).Score < s.minScore {
+		s.rejected++
+		return true
+	}
+	s.variants = append(s.variants, candidate)
+	return true
+}
+
+// changeLevels lists the change counts to try: the requested one, then the
+// nearest larger ones, then the smaller ones.
+func changeLevels(changes, points int) []int {
+	levels := []int{changes}
+	for c := changes + 1; c <= points; c++ {
+		levels = append(levels, c)
+	}
+	for c := changes - 1; c >= 1; c-- {
+		levels = append(levels, c)
+	}
+	return levels
+}
+
+// mutationSpace returns how many strings the mutations can produce, the base
+// included, capped at limit.
+func mutationSpace(mutations []mutation, limit int) int {
+	space := 1
+	for _, m := range mutations {
+		space *= len(m.alternates) + 1
+		if space >= limit {
+			return limit
+		}
+	}
+	return space
 }
 
 // intensityFractions maps an intensity level to the fraction {numerator,
@@ -133,47 +211,47 @@ func randomVariant(base []rune, mutations []mutation, changes int) ([]rune, erro
 	return result, nil
 }
 
-// generateSubstitutionVariants is the same-length path. It draws random variants
-// that each change `changes` positions; if those run out before count is reached
-// (short passwords), it fills the remainder by exhaustive enumeration, which may
-// change a different number of positions.
-func generateSubstitutionVariants(runes []rune, base string, mutations []mutation, count, changes int) ([]string, error) {
-	seen := make(map[string]bool)
-	seen[base] = true
-	var variants []string
+// generateSubstitutionVariants is the same-length path. It draws random
+// variants that each change `changes` positions. When that change count is used
+// up, or none of its variants passes minScore, it moves to the nearest other
+// change counts. Enumeration then fills any gap random draws left in a small
+// mutation space, so a short password yields every variant it has.
+func generateSubstitutionVariants(runes []rune, base string, mutations []mutation, count, changes, minScore int) ([]string, error) {
+	set := newVariantSet(base, count, minScore)
 
-	for attempt := 0; len(variants) < count && attempt < count*RotateRandomAttempts; attempt++ {
-		variant, err := randomVariant(runes, mutations, changes)
-		if err != nil {
-			return nil, err
-		}
-		key := string(variant)
-		if !seen[key] {
-			seen[key] = true
-			variants = append(variants, key)
+	for _, level := range changeLevels(changes, len(mutations)) {
+		for stall := 0; set.searching() && stall < RotateStallLimit; {
+			variant, err := randomVariant(runes, mutations, level)
+			if err != nil {
+				return nil, err
+			}
+			if set.offer(string(variant)) {
+				stall = 0
+			} else {
+				stall++
+			}
 		}
 	}
 
-	cycle := 0
-	maxAttempts := count * len(mutations) * 4
-	for len(variants) < count && cycle < maxAttempts {
-		variant := applyMutationCycle(runes, mutations, cycle)
-		key := string(variant)
-		if !seen[key] {
-			seen[key] = true
-			variants = append(variants, key)
-		}
-		cycle++
+	// Cycle c produces mixed-radix number c+1, so space-1 cycles cover every
+	// variant but the base.
+	cycles := mutationSpace(mutations, set.budget) - 1
+	for cycle := 0; set.searching() && cycle < cycles; cycle++ {
+		set.offer(string(applyMutationCycle(runes, mutations, cycle)))
 	}
 
-	if len(variants) < count {
-		return variants, fmt.Errorf(MsgErrLimitedMutations, ErrNoVariants, len(variants))
+	if len(set.variants) < count {
+		if set.rejected > 0 {
+			return set.variants, fmt.Errorf(MsgErrMinScoreShortfall, ErrNoVariants, len(set.variants), count, minScore, set.rejected)
+		}
+		return set.variants, fmt.Errorf(MsgErrLimitedMutations, ErrNoVariants, len(set.variants))
 	}
-	return variants, nil
+	return set.variants, nil
 }
 
 // generateVariableLengthVariants produces variants that may differ in length from the base.
-func generateVariableLengthVariants(runes []rune, base string, subMuts []mutation, minLen, maxLen, count, changes int) ([]string, error) {
+// Variants below minScore are discarded. Attempts are capped by the candidate budget.
+func generateVariableLengthVariants(runes []rune, base string, subMuts []mutation, minLen, maxLen, count, changes, minScore int) ([]string, error) {
 	baseLen := len(runes)
 	lenMuts := findLengthMutations(runes)
 
@@ -187,39 +265,34 @@ func generateVariableLengthVariants(runes []rune, base string, subMuts []mutatio
 		return nil, fmt.Errorf(MsgErrNoPositions, ErrInvalidConstraint)
 	}
 
-	seen := make(map[string]bool)
-	seen[base] = true
-	var variants []string
+	set := newVariantSet(base, count, minScore)
 
 	subSpace := max(len(subMuts), 1)
 	lenSpace := max(len(lenMuts), 1)
-	maxAttempts := count * subSpace * lenSpace * 6
+	maxAttempts := min(count*subSpace*lenSpace*RotateLengthAttempts, set.budget)
 
-	cycle := 0
-	for len(variants) < count && cycle < maxAttempts {
+	for cycle := 0; set.searching() && cycle < maxAttempts; cycle++ {
 		variant, err := buildVariableLengthVariant(runes, subMuts, lenMuts, minLen, maxLen, baseLen, cycle, changes)
 		if err != nil {
 			if errors.Is(err, ErrRandFailure) {
 				return nil, err // a failing random source is fatal, not a retryable miss
 			}
-			cycle++
 			continue
 		}
-		key := string(variant)
-		if !seen[key] {
-			seen[key] = true
-			variants = append(variants, key)
-		}
-		cycle++
+		set.offer(string(variant))
 	}
 
-	if len(variants) < count {
-		if len(variants) == 0 {
+	if len(set.variants) < count {
+		switch {
+		case set.rejected > 0:
+			return set.variants, fmt.Errorf(MsgErrMinScoreShortfall, ErrNoVariants, len(set.variants), count, minScore, set.rejected)
+		case len(set.variants) == 0:
 			return nil, fmt.Errorf(MsgErrOutsideBounds, ErrNoVariants, minLen, maxLen)
+		default:
+			return set.variants, fmt.Errorf(MsgErrRequestedVariants, ErrNoVariants, len(set.variants), count)
 		}
-		return variants, fmt.Errorf(MsgErrRequestedVariants, ErrNoVariants, len(variants), count)
 	}
-	return variants, nil
+	return set.variants, nil
 }
 
 // buildVariableLengthVariant produces a single candidate by combining a substitution
@@ -337,8 +410,8 @@ func findLengthMutations(runes []rune) []lengthMutation {
 	muts = append(muts, lengthMutation{kind: lmAppend, pos: n, charPool: growPool})
 	muts = append(muts, lengthMutation{kind: lmPrepend, pos: 0, charPool: growPool})
 
-	// Insert candidates at evenly-spaced positions (cap at 8).
-	maxInserts := 8
+	// Insert candidates at evenly-spaced positions.
+	maxInserts := RotateMaxInserts
 	if n < maxInserts {
 		maxInserts = n
 	}

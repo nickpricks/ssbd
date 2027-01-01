@@ -118,7 +118,9 @@ Generates unique password variants for forced rotation policies. You keep one st
    - A character with no alternate is skipped and never changes: plain symbols, digits with no leet meaning, and letters with no case pair (`ß`, Devanagari, CJK). A password made only of these cannot be rotated at the same length
 2. **Random selection** — each variant changes a number of randomly chosen mutation points (via `crypto/rand`), each to a random alternate. `--intensity`/`-i` sets how many: 1 = one character (default), 2 = a sixth, 3 = a third, 4 = half, 5 = two thirds of the mutable positions. Output differs on every run.
 3. **Deduplication** — a `seen` map ensures no variant matches the base or any previous variant.
-4. **Enumeration fallback** — if random draws cannot reach the requested count (short passwords), the rest are filled by mixed-radix enumeration of every combination; these may change a different number of characters. Generation stops when the variant space is exhausted.
+4. **Score gate** — with `--min-score N`, a variant scoring below N is discarded.
+5. **Widening** — when the requested number of changes is used up (short passwords), or none of those variants passes the gate, variants that change more characters are tried, then fewer. Mixed-radix enumeration then fills any gap in a small variant space. One budget of candidates bounds the search, so a gate nothing can pass fails quickly.
+6. **Shortfall** — if fewer than `--count` variants exist or pass, the ones found are printed and the command exits with code 3.
 
 ```
 passforge rotate "Tr0ub4dor&3xyz" --count 3          # sample output, random
@@ -156,6 +158,22 @@ passforge rotate "p@sSwor4" --count 5 --min-length 8 --max-length 11   # sample 
 
 ---
 
+## Password Improvement (`improve.go`)
+
+`Improve(password, cfg)` builds a stronger password from the one given:
+
+1. **Unchanged only on request** — a password already at `--min-score` comes back as it was only with `--min-added 0`. The score rates length and variety, so `Password2024!` scores Strong while being easy to guess.
+2. **Mutation** — above `--intensity 1`, random case flips and leet swaps are applied, as in `rotate`. At 1 the original is left alone.
+3. **Missing classes** — an uppercase letter, a lowercase letter, a digit and a symbol are guaranteed. A missing letter case is fixed by flipping one randomly chosen letter.
+4. **Random characters** — `--min-added` of them are always appended (12 by default), then more, up to 24 in all, while the score is below `--min-score` (60 by default). These are the only part an attacker cannot derive from the original; fewer than 12 prints a warning.
+5. **Out of reach** — if 24 characters leave the score below the target, the password reached is printed and the command exits with code 3.
+
+```
+passforge improve "summer2024"                 # sample output, random
+Improved: Summer2024]OhIp9P3?~98?
+Score: 40/100 → 100/100 — Very Strong
+```
+
 ## CLI Layer (`cmd/passforge/main.go`)
 
 Thin wrapper that maps cobra subcommands to core library calls:
@@ -167,10 +185,11 @@ Thin wrapper that maps cobra subcommands to core library calls:
 | `check` | `core.Score(pw)` + optional `HIBP` | Strength check |
 | `suggest` | `core.Score(pw)` (includes suggestions) | Improvement tips |
 | `rotate` / `ssbd` | `core.RotateWithConfig(pw, cfg)` | Rotation variants (Same Same But Different) |
+| `improve` | `core.Improve(pw, cfg)` | A stronger password built from the given one |
 | `bulk` | `core.Generate(cfg)` in a loop | Multiple passwords |
 
 Security feature: Passwords can be passed via stdin (e.g. `echo "pass" | passforge check`) or interactively typed into a hidden prompt inside the terminal, ensuring they don't leak to `ps`/`top` outputs or `.bash_history`.
 
-Exit codes: `0` = acceptable (score ≥ 40), `1` = weak (score < 40), `2` = breached, `3` = operational/input error.
+Exit codes: `0` = acceptable (score ≥ 40), `1` = weak (score < 40, from `check` and from `improve` when the result is still weak), `2` = breached, `3` = operational/input error.
 
 All commands support `--json` for machine-readable output.

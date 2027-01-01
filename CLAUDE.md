@@ -47,7 +47,8 @@ Go CLI tool (Cobra) with all business logic in `internal/core/`. The CLI layer (
 | `generator.go` | `Generate()` and `GeneratePassphrase()`. Uses `crypto/rand` exclusively. Fisher-Yates shuffle to guarantee all enabled character classes appear. |
 | `scorer.go` | `Score()` — entropy → base score, subtract pattern penalties (sequences, repeats, keyboard walks, dictionary, leet-speak), add length bonus, clamp [0,100]. Also contains `leetMap` and `normalizeLeet()`. |
 | `suggester.go` | `Suggest()` — examines password + ScoreResult, returns human-readable improvement tips. |
-| `rotator.go` | "Same Same But Different" engine. `Rotate()` (v1, same-length) and `RotateWithConfig()` (v2, variable-length ±3 chars). Variants are random (`crypto/rand`), not reproducible: each changes a number of mutation points (case flips, leet swaps) set by `RotateConfig.Intensity` (1–5, CLI `--intensity`/`-i`). Mixed-radix enumeration remains only as the fallback when random draws run out on short passwords. `reverseLeet` is the inverse of `leetMap` from scorer.go. |
+| `improve.go` | `Improve()` — builds a stronger password from a weak one: adds missing character classes (a missing letter case by flipping one random letter), then appends random characters: always `ImproveConfig.MinAdded` (default `ImproveRecommendedAdded`, 12), then more, up to `ImproveMaxAdded` (24) in all, while `Score()` is below `ImproveConfig.MinScore`. `Score()` does not see a guessable base inside a longer password, so `MinAdded` is the real protection; the CLI warns when `--min-added` is below 12. Above intensity 1 it first applies the rotator's `findMutations`/`randomVariant`. Validates its config and rejects invalid UTF-8. Out of reach: returns the result with `ErrTargetUnreached`. Random, not reproducible. |
+| `rotator.go` | "Same Same But Different" engine. `Rotate()` (v1, same-length) and `RotateWithConfig()` (v2, variable-length ±3 chars). Variants are random (`crypto/rand`), not reproducible: each changes a number of mutation points (case flips, leet swaps) set by `RotateConfig.Intensity` (1–5, CLI `--intensity`/`-i`). `RotateConfig.MinScore` (CLI `--min-score`) discards variants that `Score()` below it. `variantSet` collects candidates under one budget (`RotateCandidateBudget`); when a change count is used up (`RotateStallLimit`) or none of its variants passes the gate, the search moves to the nearest other change counts (`changeLevels`). Mixed-radix enumeration only fills gaps in small mutation spaces. A shortfall returns the variants found with `ErrNoVariants`; the message blames the score only when the gate discarded something. `reverseLeet` is the inverse of `leetMap` from scorer.go. |
 | `hibp.go` | `BreachChecker` interface and `HIBPChecker` (k-anonymity via HIBP API). The `NoOpChecker` test double lives in `hibp_test.go`, so it is unavailable to non-test code. |
 | `dictionary.go` | ~200 common passwords, loaded into `map[string]struct{}` via `sync.Once`. Case-insensitive O(1) lookup. |
 | `wordlist.go` | EFF Large Wordlist (7776 words) loaded via `//go:embed` + `sync.Once`. Used only by `GeneratePassphrase()`. |
@@ -56,6 +57,9 @@ Go CLI tool (Cobra) with all business logic in `internal/core/`. The CLI layer (
 
 - `scorer.go` defines `leetMap` (letter→leet); `rotator.go` defines `reverseLeet` (leet→letter) as its inverse. Changes to one must be reflected in the other.
 - `ScoreResult` (config.go) has `MarkBreached()` method that caps score and sets the breach flag — used by CLI's `check` command after HIBP lookup.
+- `improve.go` reuses `findMutations`, `randomVariant` and `changesForIntensity` from `rotator.go`; a change to mutation rules affects both commands.
+- `classify()` (scorer.go) is the one definition of character classes for `Score()` and `Improve()`: anything that is not a cased letter or a digit is a symbol. `Suggest()` is stricter about symbols on purpose (`hasSymbols`).
+- `rotate` and `improve` print partial results and still return the error (`ErrNoVariants`, `ErrTargetUnreached`); `improve` returns `ErrWeak` (exit 1) when the result still rates Weak.
 - `Suggest()` (suggester.go) takes the output of `Score()` (scorer.go) — the `ScoreResult.Penalties` slice drives which suggestions are returned.
 
 ### Data flow
@@ -64,7 +68,7 @@ Config structs flow in → core functions process → result structs flow out. T
 
 ### CLI commands and exit codes
 
-Six subcommands: `generate`, `passphrase`, `check`, `suggest`, `rotate` (alias: `ssbd`), `bulk`. Global `--json` flag on all commands. Exit codes: 0 = strong, 1 = weak, 2 = breached, 3 = operational error.
+Seven subcommands: `generate`, `passphrase`, `check`, `suggest`, `rotate` (alias: `ssbd`), `improve`, `bulk`. Global `--json` flag on all commands. Exit codes: 0 = strong, 1 = weak, 2 = breached, 3 = operational error.
 
 ## Key Conventions
 
@@ -80,7 +84,7 @@ Six subcommands: `generate`, `passphrase`, `check`, `suggest`, `rotate` (alias: 
 
 ## Project Status
 
-v0.1.6 (Security Hardening) is complete. Current work: v0.3.0 Password Vault (design spec on `feature/vault-password-tracking`). See `WORKPLAN.md` for detailed items and `README.md` roadmap table for the full version plan.
+v0.1.7 (random rotation, `--intensity`, `--version`, first GoReleaser release) was released 2027-01-01. `improve` and `rotate --min-score` are on `feature/min-score-improve`, unreleased (v0.2.0 scope). Next: v0.3.0 Password Vault (design spec in `docs/specs/`; no vault code yet). See `WORKPLAN.md` for detailed items and `README.md` roadmap table for the full version plan.
 
 ## CI/CD & Releases
 
@@ -89,12 +93,12 @@ v0.1.6 (Security Hardening) is complete. Current work: v0.3.0 Password Vault (de
 - **GoReleaser config**: `.goreleaser.yaml` — injects version via `ldflags -X main.version/commit/date`
 - **To release**: `git tag v0.X.Y && git push origin v0.X.Y`
 - **Version**: `main.go` receives `version`/`commit`/`date` from those ldflags; `passforge --version` prints them (defaults: `dev`/`none`/`unknown`)
-- `.github/` and `.goreleaser.yaml` are untracked on main as of 2026-12-30 — CI and release do not run until they are committed. No `v*` tag exists yet.
+- CI has run and passed on PR #2 (merged to main 2027-01-01). Tag `v0.1.7` was pushed on 2027-01-01 and the release workflow published it.
 
 ## Test Coverage
 
-- `internal/core/`: ~85% coverage (main branch, 2026-12-30)
-- `cmd/passforge/`: ~47% coverage (CLI integration tests for rotate/ssbd commands)
+- `internal/core/`: ~85% coverage (feature/min-score-improve branch, 2027-01-02)
+- `cmd/passforge/`: ~57% coverage (CLI integration tests for rotate/ssbd and improve commands)
 - Rotate output is random: tests assert properties (count, uniqueness, length bounds, positions changed), never exact strings. Run `go test -race -count=20 ./...` when touching `rotator.go`.
 - Open rotate test gaps and findings: `WORKPLAN.md` → "Rotate: open test gaps and findings".
 

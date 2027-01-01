@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 )
 
@@ -786,5 +787,97 @@ func TestRotate_MinScore_Unreachable(t *testing.T) {
 	cfg.MaxLength = len("p@sSwor4") + 1
 	if _, err := RotateWithConfig("p@sSwor4", cfg); !errors.Is(err, ErrNoVariants) || !strings.Contains(err.Error(), "scored at least 100") {
 		t.Errorf("variable length: want min-score ErrNoVariants, got %v", err)
+	}
+}
+
+// No variant of these bases reaches the gate at one change, but most of the
+// wider ones do. The gate must look further instead of reporting a failure.
+func TestRotateWithConfig_MinScore_WidensWhenRequestedChangesCannotQualify(t *testing.T) {
+	tests := []struct {
+		base     string
+		minScore int
+	}{
+		{"aaaaaaaa", 21},
+		{"abcdefgh", 32},
+		{"qwerty12", 38},
+	}
+	for _, tt := range tests {
+		for run := 0; run < 20; run++ {
+			cfg := RotateConfig{Count: 1, Intensity: MinRotateIntensity, StrictLength: true, MinScore: tt.minScore}
+			got, err := RotateWithConfig(tt.base, cfg)
+			if err != nil {
+				t.Fatalf("%q gate %d: unexpected error: %v", tt.base, tt.minScore, err)
+			}
+			if s := Score(got[0]).Score; s < tt.minScore {
+				t.Errorf("%q -> %q scores %d, below the gate %d", tt.base, got[0], s, tt.minScore)
+			}
+		}
+	}
+}
+
+// Some three-change variants of this base pass the gate, so every result must
+// be one of those. Only when none at the requested count can pass may the
+// search widen, and then to the nearest count that can.
+func TestRotateWithConfig_MinScore_KeepsRequestedChangesWhenTheyQualify(t *testing.T) {
+	tests := []struct {
+		base                       string
+		intensity, minScore, wants int
+	}{
+		{"summer2024", 3, 47, 3},
+		{"summer2024", 2, 51, 2},
+		{"summer2024", 1, 51, 2}, // no one-change variant reaches 51
+		{"aaaaaaaa", 1, 21, 2},   // no one-change variant reaches 21
+	}
+	for _, tt := range tests {
+		for run := 0; run < 60; run++ {
+			cfg := RotateConfig{Count: 1, Intensity: tt.intensity, StrictLength: true, MinScore: tt.minScore}
+			got, err := RotateWithConfig(tt.base, cfg)
+			if err != nil {
+				t.Fatalf("%q -i %d gate %d: unexpected error: %v", tt.base, tt.intensity, tt.minScore, err)
+			}
+			if n := len(changedPositions(t, tt.base, got[0])); n != tt.wants {
+				t.Fatalf("%q -i %d gate %d -> %q changed %d positions, want %d", tt.base, tt.intensity, tt.minScore, got[0], n, tt.wants)
+			}
+		}
+	}
+}
+
+// Every variant of "abc" passes a gate of 1, so the shortfall is the password
+// running out of variants and the error must not blame the score.
+func TestRotateWithConfig_MinScore_ShortfallNamesTheCause(t *testing.T) {
+	got, err := RotateWithConfig("abc", RotateConfig{Count: 50, Intensity: MinRotateIntensity, StrictLength: true, MinScore: 1})
+	if !errors.Is(err, ErrNoVariants) {
+		t.Fatalf("want ErrNoVariants, got %v", err)
+	}
+	if strings.Contains(err.Error(), "scored at least") {
+		t.Errorf("no variant was discarded by the gate, yet the error blames it: %v", err)
+	}
+	if len(got) == 0 {
+		t.Errorf("want the variants that do exist returned with the error")
+	}
+
+	_, err = RotateWithConfig("abc", RotateConfig{Count: 2, Intensity: MinRotateIntensity, StrictLength: true, MinScore: ScoreMax})
+	if !errors.Is(err, ErrNoVariants) || !strings.Contains(err.Error(), "scored at least") {
+		t.Errorf("want a score shortfall, got %v", err)
+	}
+}
+
+// A gate no variant can pass must give up after a bounded number of
+// candidates, however long the password is.
+func TestRotateWithConfig_MinScore_LongInputIsBounded(t *testing.T) {
+	base := strings.Repeat("a", 2000)
+	start := time.Now()
+	_, err := RotateWithConfig(base, RotateConfig{Count: 50, Intensity: MinRotateIntensity, StrictLength: true, MinScore: ScoreMax})
+	if !errors.Is(err, ErrNoVariants) {
+		t.Fatalf("want ErrNoVariants, got %v", err)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %v, want a bounded search", took)
+	}
+}
+
+func TestRotateWithConfig_RejectsInvalidUTF8(t *testing.T) {
+	if _, err := RotateWithConfig("\xff\xfepass", DefaultRotateConfig()); !errors.Is(err, ErrInvalidConstraint) {
+		t.Errorf("want ErrInvalidConstraint, got %v", err)
 	}
 }

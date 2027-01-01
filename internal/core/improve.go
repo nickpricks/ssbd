@@ -3,26 +3,31 @@ package core
 import (
 	"fmt"
 	"unicode"
+	"unicode/utf8"
 )
-
-// improveClassCount is how many character classes addMissingClasses checks,
-// and so the most characters it can append.
-const improveClassCount = 4
 
 // improveGrowPool is what Improve appends from once every class is present.
 const improveGrowPool = lowercaseChars + uppercaseChars + digitChars + symbolChars
 
 // Improve returns a stronger password built from the given one. It adds the
 // character classes that are missing, then appends random characters: always
-// cfg.MinAdded of them, and more, up to ImproveMaxAdded, until the score
-// reaches cfg.MinScore. The score rates length and variety, not how guessable
+// cfg.MinAdded of them, then more, up to ImproveMaxAdded in all, while the score
+// is below cfg.MinScore. The score rates length and variety, not how guessable
 // the original is, so MinAdded is what makes the result hard to derive from
 // it. Above the lowest intensity Improve first swaps case and leet-speak forms
-// at random positions, as Rotate does. Output differs between calls. A password already at the target is returned unchanged. If
-// the target is out of reach, the best attempt is returned with ErrTargetUnreached.
+// at random positions, as Rotate does. Output differs between calls. A password
+// already at the target is returned unchanged only when cfg.MinAdded is 0. If
+// the target is still out of reach after ImproveMaxAdded characters, the result
+// is returned together with ErrTargetUnreached.
 func Improve(password string, cfg ImproveConfig) (ImproveResult, error) {
+	if err := cfg.Validate(); err != nil {
+		return ImproveResult{}, err
+	}
 	if len(password) == 0 {
 		return ImproveResult{}, fmt.Errorf(MsgErrBaseEmpty, ErrInvalidConstraint)
+	}
+	if !utf8.ValidString(password) {
+		return ImproveResult{}, fmt.Errorf(MsgErrInvalidUTF8, ErrInvalidConstraint)
 	}
 
 	before := Score(password)
@@ -32,7 +37,9 @@ func Improve(password string, cfg ImproveConfig) (ImproveResult, error) {
 		ScoreAfter:  before.Score,
 		Label:       before.Label,
 	}
-	if before.Score >= cfg.MinScore {
+	// The score cannot tell a guessable password from a strong one, so it only
+	// excuses a password from changes when no random characters were asked for.
+	if before.Score >= cfg.MinScore && cfg.MinAdded == 0 {
 		return result, nil
 	}
 
@@ -67,6 +74,7 @@ func Improve(password string, cfg ImproveConfig) (ImproveResult, error) {
 	result.RandomAdded = added
 	result.ScoreAfter = after.Score
 	result.Label = after.Label
+	result.Changed = result.Password != password
 	if after.Score < cfg.MinScore {
 		return result, fmt.Errorf(MsgErrTargetUnreached, ErrTargetUnreached, after.Score, cfg.MinScore)
 	}
@@ -74,47 +82,40 @@ func Improve(password string, cfg ImproveConfig) (ImproveResult, error) {
 }
 
 // addMissingClasses makes sure the password has an uppercase letter, a
-// lowercase letter, a digit and a symbol. A missing letter case is fixed in
-// place where two or more existing letters can change case, and appended
-// otherwise. A missing digit or symbol is appended.
+// lowercase letter, a digit and a symbol, as classify counts them. A missing
+// letter case is fixed by flipping one randomly chosen letter when two or more
+// can change case, and by appending a letter otherwise. A missing digit or
+// symbol is appended.
 func addMissingClasses(runes []rune) ([]rune, error) {
-	var hasUpper, hasLower, hasDigit, hasSymbol bool
-	for _, r := range runes {
-		switch {
-		case unicode.IsUpper(r):
-			hasUpper = true
-		case unicode.IsLower(r):
-			hasLower = true
-		case unicode.IsDigit(r):
-			hasDigit = true
-		case !unicode.IsLetter(r):
-			hasSymbol = true
+	have := classify(string(runes))
+
+	// A flip is used only when a second letter of the other case stays behind;
+	// flipping the only one would trade one missing class for another.
+	fixCase := func(missing bool, convert func(rune) rune, pool string) error {
+		if !missing {
+			return nil
 		}
+		if countChanged(runes, convert) >= 2 {
+			return flipRandom(runes, convert)
+		}
+		var err error
+		runes, err = appendRandom(runes, pool)
+		return err
+	}
+	if err := fixCase(!have.upper, unicode.ToUpper, uppercaseChars); err != nil {
+		return nil, err
+	}
+	if err := fixCase(!have.lower, unicode.ToLower, lowercaseChars); err != nil {
+		return nil, err
 	}
 
-	// A case flip is used only when a second letter of the other case stays
-	// behind; flipping the only one would trade one missing class for another.
 	var err error
-	if !hasUpper {
-		if countChanged(runes, unicode.ToUpper) < 2 || !flipFirst(runes, unicode.ToUpper) {
-			if runes, err = appendRandom(runes, uppercaseChars); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if !hasLower {
-		if countChanged(runes, unicode.ToLower) < 2 || !flipLast(runes, unicode.ToLower) {
-			if runes, err = appendRandom(runes, lowercaseChars); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if !hasDigit {
+	if !have.digit {
 		if runes, err = appendRandom(runes, digitChars); err != nil {
 			return nil, err
 		}
 	}
-	if !hasSymbol {
+	if !have.symbol {
 		if runes, err = appendRandom(runes, symbolChars); err != nil {
 			return nil, err
 		}
@@ -133,28 +134,24 @@ func countChanged(runes []rune, convert func(rune) rune) int {
 	return n
 }
 
-// flipFirst applies convert to the first rune it changes and reports whether
-// it changed one. Letters with no case pair (ß, CJK) are skipped.
-func flipFirst(runes []rune, convert func(rune) rune) bool {
+// flipRandom applies convert to one randomly chosen rune among those it
+// changes. Letters with no case pair (ß, CJK) are never chosen.
+func flipRandom(runes []rune, convert func(rune) rune) error {
+	var eligible []int
 	for i, r := range runes {
-		if c := convert(r); c != r {
-			runes[i] = c
-			return true
+		if convert(r) != r {
+			eligible = append(eligible, i)
 		}
 	}
-	return false
-}
-
-// flipLast is flipFirst from the end, so that fixing a missing lowercase
-// letter does not undo an uppercase first letter.
-func flipLast(runes []rune, convert func(rune) rune) bool {
-	for i := len(runes) - 1; i >= 0; i-- {
-		if c := convert(runes[i]); c != runes[i] {
-			runes[i] = c
-			return true
-		}
+	if len(eligible) == 0 {
+		return nil
 	}
-	return false
+	pick, err := cryptoRandInt(len(eligible))
+	if err != nil {
+		return fmt.Errorf(MsgErrRandFailWrapped, ErrRandFailure, err)
+	}
+	runes[eligible[pick]] = convert(runes[eligible[pick]])
+	return nil
 }
 
 // appendRandom appends one random character from pool.

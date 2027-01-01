@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -11,13 +12,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// captureOutput runs a cobra command with args and captures stdout.
-func captureOutput(t *testing.T, cmd *cobra.Command, args []string) string {
+// captureStreams runs a cobra command with args and returns what it wrote to
+// stdout and to stderr, and the error it ended with.
+func captureStreams(t *testing.T, cmd *cobra.Command, args []string) (stdout, stderr string, execErr error) {
 	t.Helper()
 
-	buf := new(bytes.Buffer)
-	cmd.SetOut(buf)
-	cmd.SetErr(buf)
+	outBuf, errBuf := new(bytes.Buffer), new(bytes.Buffer)
+	cmd.SetOut(outBuf)
+	cmd.SetErr(errBuf)
 	cmd.SetArgs(args)
 
 	old := os.Stdout
@@ -27,7 +29,7 @@ func captureOutput(t *testing.T, cmd *cobra.Command, args []string) string {
 	}
 	os.Stdout = w
 
-	execErr := cmd.Execute()
+	execErr = cmd.Execute()
 
 	w.Close()
 	os.Stdout = old
@@ -35,12 +37,19 @@ func captureOutput(t *testing.T, cmd *cobra.Command, args []string) string {
 	var pipeBuf bytes.Buffer
 	pipeBuf.ReadFrom(r)
 
-	combined := buf.String() + pipeBuf.String()
+	return outBuf.String() + pipeBuf.String(), errBuf.String(), execErr
+}
 
-	if execErr != nil {
-		t.Fatalf("command %v failed: %v\noutput: %s", args, execErr, combined)
+// captureOutput runs a cobra command that must succeed and returns stdout and
+// stderr together.
+func captureOutput(t *testing.T, cmd *cobra.Command, args []string) string {
+	t.Helper()
+
+	stdout, stderr, err := captureStreams(t, cmd, args)
+	combined := stderr + stdout
+	if err != nil {
+		t.Fatalf("command %v failed: %v\noutput: %s", args, err, combined)
 	}
-
 	return combined
 }
 
@@ -285,11 +294,30 @@ func TestImproveCmd(t *testing.T) {
 }
 
 func TestImproveCmd_JSON(t *testing.T) {
-	out := captureOutput(t, newRootCmd(), []string{"improve", "summer2024", "--json"})
-	for _, key := range []string{`"password"`, `"score_before"`, `"score_after"`, `"label"`, `"random_added"`} {
-		if !strings.Contains(out, key) {
-			t.Errorf("JSON output missing %s: %q", key, out)
-		}
+	const base = "summer2024"
+	stdout, _, err := captureStreams(t, newRootCmd(), []string{"improve", base, "--json"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got struct {
+		Password    string `json:"password"`
+		ScoreBefore *int   `json:"score_before"`
+		ScoreAfter  *int   `json:"score_after"`
+		Label       string `json:"label"`
+		RandomAdded *int   `json:"random_added"`
+		Changed     *bool  `json:"changed"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("stdout is not one JSON document: %v\n%s", err, stdout)
+	}
+	if got.ScoreBefore == nil || got.ScoreAfter == nil || got.RandomAdded == nil || got.Changed == nil {
+		t.Fatalf("JSON output is missing a field: %s", stdout)
+	}
+	if *got.ScoreBefore != core.Score(base).Score || *got.ScoreAfter != core.Score(got.Password).Score {
+		t.Errorf("scores do not match the passwords: %s", stdout)
+	}
+	if got.Label != core.LabelForScore(*got.ScoreAfter) || *got.RandomAdded != core.ImproveRecommendedAdded || !*got.Changed {
+		t.Errorf("unexpected values: %s", stdout)
 	}
 }
 
@@ -301,7 +329,7 @@ func TestImproveCmd_Errors(t *testing.T) {
 	}{
 		{"intensity above range", []string{"improve", "abc", "-i", "9"}, core.ErrInvalidConfig},
 		{"min score above range", []string{"improve", "abc", "--min-score", "101"}, core.ErrInvalidConfig},
-		{"target out of reach", []string{"improve", "abc", "--min-score", "100", "--min-added", "0"}, core.ErrTargetUnreached},
+		{"target out of reach", []string{"improve", "12345678901234567890", "--min-score", "100"}, core.ErrTargetUnreached},
 		{"min added above range", []string{"improve", "abc", "--min-added", "99"}, core.ErrInvalidConfig},
 	}
 	for _, tt := range tests {
@@ -321,11 +349,80 @@ func TestImproveCmd_WarnsBelowRecommendedMinAdded(t *testing.T) {
 	if out := captureOutput(t, newRootCmd(), []string{"improve", "summer2024"}); strings.Contains(out, warning) {
 		t.Errorf("default run should not warn: %q", out)
 	}
-	out := captureOutput(t, newRootCmd(), []string{"improve", "summer2024", "--min-added", "2"})
-	if !strings.Contains(out, warning) {
-		t.Errorf("--min-added 2 should warn: %q", out)
+	stdout, stderr, err := captureStreams(t, newRootCmd(), []string{"improve", "summer2024", "--min-added", "2"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(out, "Improved: ") {
-		t.Errorf("--min-added 2 should still print the result: %q", out)
+	if !strings.Contains(stderr, warning) {
+		t.Errorf("--min-added 2 should warn on stderr: %q", stderr)
+	}
+	if strings.Contains(stdout, warning) {
+		t.Errorf("the warning must stay out of stdout, which scripts read: %q", stdout)
+	}
+	if !strings.Contains(stdout, "Improved: ") {
+		t.Errorf("--min-added 2 should still print the result: %q", stdout)
+	}
+}
+
+func TestImproveCmd_AlreadyStrong(t *testing.T) {
+	base := "Tr0ub4dor&3-Horse-Battery"
+
+	out := captureOutput(t, newRootCmd(), []string{"improve", base, "--min-added", "0"})
+	if !strings.Contains(out, "Nothing to improve") || strings.Contains(out, "Improved: ") {
+		t.Errorf("--min-added 0 on a strong password should change nothing: %q", out)
+	}
+
+	out = captureOutput(t, newRootCmd(), []string{"improve", base})
+	if strings.Contains(out, "Nothing to improve") || !strings.Contains(out, "Improved: "+base) {
+		t.Errorf("default run should still append random characters: %q", out)
+	}
+}
+
+// A shortfall still has variants worth having: they are printed, and the
+// command still ends with the error.
+func TestRotateCmd_PrintsPartialResultsOnShortfall(t *testing.T) {
+	stdout, _, err := captureStreams(t, newRootCmd(), []string{"rotate", "ab", "-n", "50"})
+	if !errors.Is(err, core.ErrNoVariants) {
+		t.Fatalf("want ErrNoVariants, got %v", err)
+	}
+	if lines := strings.Count(stdout, "\n"); lines != 11 {
+		t.Errorf("want the 11 variants \"ab\" has, got %d lines: %q", lines, stdout)
+	}
+
+	stdout, _, err = captureStreams(t, newRootCmd(), []string{"rotate", "ab", "-n", "50", "--json"})
+	if !errors.Is(err, core.ErrNoVariants) {
+		t.Fatalf("json: want ErrNoVariants, got %v", err)
+	}
+	var got struct {
+		Variants []string `json:"variants"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil || len(got.Variants) != 11 {
+		t.Errorf("json: want 11 variants, got %v (%q)", err, stdout)
+	}
+}
+
+// The password reached is printed even when it falls short of the target.
+func TestImproveCmd_PrintsResultWhenTargetUnreached(t *testing.T) {
+	stdout, _, err := captureStreams(t, newRootCmd(), []string{"improve", "12345678901234567890", "--min-score", "100"})
+	if !errors.Is(err, core.ErrTargetUnreached) {
+		t.Fatalf("want ErrTargetUnreached, got %v", err)
+	}
+	if !strings.Contains(stdout, "Improved: ") {
+		t.Errorf("want the password reached printed: %q", stdout)
+	}
+	if !strings.Contains(err.Error(), "--min-score") || strings.Contains(err.Error(), "--intensity") {
+		t.Errorf("want advice to lower --min-score only: %v", err)
+	}
+}
+
+// A result still labelled Weak is printed but ends with ErrWeak (exit code 1),
+// as check does.
+func TestImproveCmd_WeakResultExitsWeak(t *testing.T) {
+	stdout, _, err := captureStreams(t, newRootCmd(), []string{"improve", "abc", "--min-added", "0", "--min-score", "20"})
+	if !errors.Is(err, core.ErrWeak) {
+		t.Fatalf("want ErrWeak, got %v", err)
+	}
+	if !strings.Contains(stdout, "Improved: ") || !strings.Contains(stdout, "Weak") {
+		t.Errorf("want the weak result printed: %q", stdout)
 	}
 }

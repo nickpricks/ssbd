@@ -7,6 +7,14 @@ import (
 	"unicode"
 )
 
+// improveClassCount is how many character classes addMissingClasses checks,
+// and so the most characters it can add.
+const improveClassCount = 4
+
+// unreachableBase scores too low for ImproveMaxAdded random characters to
+// bring it to ScoreMax.
+const unreachableBase = "12345678901234567890"
+
 var improveBases = []string{"summer2024", "password", "p@sSwor4", "12345678", "SUMMER", "straße", "abc", "qwerty", "aaaaaaaa", "a1234567", "A1234567"}
 
 func TestImprove_ReachesTarget(t *testing.T) {
@@ -84,9 +92,11 @@ func TestImprove_LowestIntensityKeepsTheBase(t *testing.T) {
 	}
 }
 
-func TestImprove_AlreadyAtTarget(t *testing.T) {
+// Only with MinAdded 0 may a password that already meets the target come back unchanged.
+func TestImprove_AlreadyAtTarget_NoMinAdded(t *testing.T) {
 	base := "Tr0ub4dor&3-Horse-Battery"
 	cfg := DefaultImproveConfig()
+	cfg.MinAdded = 0
 	if got := Score(base).Score; got < cfg.MinScore {
 		t.Fatalf("test premise: base scores %d, want at least %d", got, cfg.MinScore)
 	}
@@ -94,8 +104,42 @@ func TestImprove_AlreadyAtTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got.Password != base || got.ScoreAfter != got.ScoreBefore {
+	if got.Password != base || got.ScoreAfter != got.ScoreBefore || got.RandomAdded != 0 || got.Changed {
 		t.Errorf("want base returned unchanged, got %+v", got)
+	}
+}
+
+// These score Strong on length and variety but are easy to guess. The score
+// must not excuse them from the random characters MinAdded promises.
+func TestImprove_GuessableBaseAtTargetStillGetsRandomCharacters(t *testing.T) {
+	cfg := DefaultImproveConfig()
+	for _, base := range []string{"Password2024!", "Summer2024!!", "P@ssw0rd2024!"} {
+		if got := Score(base).Score; got < cfg.MinScore {
+			t.Fatalf("test premise: %q scores %d, want at least %d", base, got, cfg.MinScore)
+		}
+		got, err := Improve(base, cfg)
+		if err != nil {
+			t.Fatalf("%q: unexpected error: %v", base, err)
+		}
+		if got.RandomAdded != cfg.MinAdded {
+			t.Errorf("%q -> %q: %d random characters added, want %d", base, got.Password, got.RandomAdded, cfg.MinAdded)
+		}
+		if !strings.HasPrefix(got.Password, base) || len(got.Password) != len(base)+cfg.MinAdded {
+			t.Errorf("%q -> %q: want the base followed by %d characters", base, got.Password, cfg.MinAdded)
+		}
+	}
+}
+
+// A target of zero is met by everything; MinAdded still applies.
+func TestImprove_ZeroTargetStillAddsMinAdded(t *testing.T) {
+	cfg := DefaultImproveConfig()
+	cfg.MinScore = ScoreMin
+	got, err := Improve("abc", cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.RandomAdded != cfg.MinAdded {
+		t.Errorf("%q: %d random characters added, want %d", got.Password, got.RandomAdded, cfg.MinAdded)
 	}
 }
 
@@ -113,22 +157,135 @@ func TestImprove_IsRandom(t *testing.T) {
 	}
 }
 
+// 24 random characters cannot lift a long digit run to the top score.
 func TestImprove_TargetOutOfReach(t *testing.T) {
 	cfg := DefaultImproveConfig()
 	cfg.MinScore = ScoreMax
-	cfg.MinAdded = 0
-	got, err := Improve("abc", cfg)
+	got, err := Improve(unreachableBase, cfg)
 	if !errors.Is(err, ErrTargetUnreached) {
-		t.Fatalf("want ErrTargetUnreached, got %v", err)
+		t.Fatalf("want ErrTargetUnreached, got %v (%+v)", err, got)
 	}
 	if got.ScoreAfter >= ScoreMax || got.ScoreAfter != Score(got.Password).Score {
-		t.Errorf("want the best attempt reported, got %+v", got)
+		t.Errorf("want the attempt reported, got %+v", got)
+	}
+	if got.RandomAdded != ImproveMaxAdded {
+		t.Errorf("added %d random characters before giving up, want %d", got.RandomAdded, ImproveMaxAdded)
+	}
+	if strings.Contains(err.Error(), "--") {
+		t.Errorf("core error names a CLI flag: %v", err)
+	}
+}
+
+// The default 12 characters leave "abc" short of the top score; Improve must
+// keep adding beyond MinAdded until the target is met.
+func TestImprove_AddsBeyondMinAddedToReachTarget(t *testing.T) {
+	cfg := DefaultImproveConfig()
+	cfg.MinScore = ScoreMax
+	for run := 0; run < 20; run++ {
+		got, err := Improve("abc", cfg)
+		// Random characters can repeat and draw a penalty, so the top score is
+		// likely, not certain. Either way the growth must go past MinAdded.
+		if err != nil && !errors.Is(err, ErrTargetUnreached) {
+			t.Fatalf("unexpected error: %v (%+v)", err, got)
+		}
+		if got.RandomAdded <= cfg.MinAdded {
+			t.Errorf("got %+v, want more than %d random characters", got, cfg.MinAdded)
+		}
+		if err == nil && got.ScoreAfter < ScoreMax {
+			t.Errorf("got %+v without an error, want the top score", got)
+		}
+	}
+}
+
+func TestImprove_ValidatesConfig(t *testing.T) {
+	if _, err := Improve("abc", ImproveConfig{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("zero config: want ErrInvalidConfig, got %v", err)
+	}
+}
+
+func TestImprove_RejectsInvalidUTF8(t *testing.T) {
+	if _, err := Improve("\xff\xfepass", DefaultImproveConfig()); !errors.Is(err, ErrInvalidConstraint) {
+		t.Errorf("want ErrInvalidConstraint, got %v", err)
+	}
+}
+
+// A missing letter case is fixed by flipping one letter, and which one must
+// not be predictable.
+func TestAddMissingClasses_FlipsARandomLetter(t *testing.T) {
+	const base = "password"
+	flipped := make(map[int]bool)
+	for run := 0; run < 200; run++ {
+		got, err := addMissingClasses([]rune(base))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		prefix := string(got[:len(base)])
+		changed := changedPositions(t, base, prefix)
+		if len(changed) != 1 || !strings.EqualFold(prefix, base) {
+			t.Fatalf("%q -> %q: want exactly one letter to change case", base, string(got))
+		}
+		flipped[changed[0]] = true
+	}
+	if len(flipped) < 2 {
+		t.Errorf("200 runs always flipped position %v, want it to vary", flipped)
+	}
+}
+
+// Score counts a letter with no case as a symbol, so none needs adding.
+func TestAddMissingClasses_AgreesWithScoreOnSymbols(t *testing.T) {
+	const base = "密码密码"
+	got, err := addMissingClasses([]rune(base))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if added := len(got) - len([]rune(base)); added != 3 {
+		t.Errorf("%q -> %q: added %d characters, want 3 (upper, lower, digit)", base, string(got), added)
+	}
+}
+
+// Above the lowest intensity the original itself is mutated, not only extended.
+func TestImprove_HigherIntensityChangesTheBase(t *testing.T) {
+	const base = "Summer2024!horse"
+	runes := []rune(base)
+	want := changesForIntensity(MaxRotateIntensity, len(findMutations(runes)))
+	cfg := ImproveConfig{Intensity: MaxRotateIntensity, MinScore: ScoreMax, MinAdded: ImproveRecommendedAdded}
+	for run := 0; run < 20; run++ {
+		got, err := Improve(base, cfg)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		prefix := string([]rune(got.Password)[:len(runes)])
+		// A class the mutation removed is restored by one more flip.
+		if n := len(changedPositions(t, base, prefix)); n < want-1 {
+			t.Fatalf("%q -> %q changed %d positions of the base, want about %d", base, got.Password, n, want)
+		}
+	}
+}
+
+// With every class present, the lowest intensity leaves the base untouched.
+func TestImprove_LowestIntensityLeavesACompleteBaseExact(t *testing.T) {
+	const base = "Summer2024!"
+	for run := 0; run < 20; run++ {
+		got, err := Improve(base, DefaultImproveConfig())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.HasPrefix(got.Password, base) {
+			t.Fatalf("%q -> %q: base changed", base, got.Password)
+		}
+		if !got.Changed {
+			t.Errorf("%q -> %q: Changed is false", base, got.Password)
+		}
 	}
 }
 
 func TestImprove_EmptyPassword(t *testing.T) {
-	if _, err := Improve("", DefaultImproveConfig()); !errors.Is(err, ErrInvalidConstraint) {
-		t.Errorf("want ErrInvalidConstraint, got %v", err)
+	_, err := Improve("", DefaultImproveConfig())
+	if !errors.Is(err, ErrInvalidConstraint) {
+		t.Fatalf("want ErrInvalidConstraint, got %v", err)
+	}
+	if strings.Contains(err.Error(), "rotation") {
+		t.Errorf("improve error talks about rotation: %v", err)
 	}
 }
 
@@ -160,15 +317,8 @@ func TestAddMissingClasses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: unexpected error: %v", base, err)
 		}
-		var upper, lower, digit, symbol bool
-		for _, r := range got {
-			upper = upper || unicode.IsUpper(r)
-			lower = lower || unicode.IsLower(r)
-			digit = digit || unicode.IsDigit(r)
-			symbol = symbol || (!unicode.IsLetter(r) && !unicode.IsDigit(r))
-		}
-		if !upper || !lower || !digit || !symbol {
-			t.Errorf("%q -> %q: upper=%v lower=%v digit=%v symbol=%v, want all", base, string(got), upper, lower, digit, symbol)
+		if c := classify(string(got)); !c.upper || !c.lower || !c.digit || !c.symbol {
+			t.Errorf("%q -> %q: %+v, want every class", base, string(got), c)
 		}
 	}
 }

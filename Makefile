@@ -20,6 +20,7 @@ help:
 	@echo "  suggest     make suggest ARGS=\"hello123\""
 	@echo "  rotate      make rotate ARGS=\"p@sSwor4 --count 5 --intensity 3\""
 	@echo "  ssbd        make ssbd ARGS=\"p@sSwor4 --count 5\""
+	@echo "  improve     make improve ARGS=\"summer2024\""
 	@echo "  bulk        make bulk ARGS=\"--count 10 --length 16\""
 
 # Build
@@ -45,6 +46,9 @@ rotate:
 
 ssbd:
 	go run ./cmd/passforge ssbd $(ARGS)
+
+improve:
+	go run ./cmd/passforge improve $(ARGS)
 
 bulk:
 	go run ./cmd/passforge bulk $(ARGS)
@@ -81,4 +85,4 @@ all-clean: clean all
 clean:
 	go clean --cache && rm -f passforge
 
-.PHONY: help build generate passphrase check suggest rotate ssbd bulk test bench vet fmt cover all clean
+.PHONY: help build generate passphrase check suggest rotate ssbd improve bulk test bench vet fmt cover all clean

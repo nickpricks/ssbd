@@ -39,7 +39,7 @@ source disagree, the source is right.
 
 ## `internal/core/config.go`
 
-Data types and tunable constants. The only logic is the three `Validate()` methods and
+Data types and tunable constants. The only logic is the four `Validate()` methods and
 `LabelForScore()`.
 
 ### Constants
@@ -55,7 +55,13 @@ Data types and tunable constants. The only logic is the three `Validate()` metho
 | | `MinRotateIntensity` | 1 | one character changes per variant |
 | | `MaxRotateIntensity` | 5 | two thirds of the mutable characters change |
 | | `DefaultRotateIntensity` | 1 | equals `MinRotateIntensity` |
-| | `RotateRandomAttempts` | 8 | random draws tried per requested variant before enumeration takes over |
+| | `RotateRandomAttempts` | 8 | candidates one call may examine per requested variant, on top of the budget |
+| | `RotateCandidateBudget` | 10000 | candidates one call may examine whatever the count |
+| | `RotateStallLimit` | 200 | repeated draws in a row before a change count is treated as used up |
+| | `RotateLengthAttempts` | 6 | multiplier for the variable-length path's attempts |
+| | `RotateMaxInserts` | 8 | most insert positions offered for length changes |
+| Improve | `ImproveRecommendedAdded` | 12 | default `MinAdded` |
+| | `ImproveMaxAdded` | 24 | most random characters appended; class fill can add up to 4 more |
 | Thresholds | `ScoreMin` / `ScoreMax` | 0 / 100 | clamp range |
 | | `WeakThreshold` | 40 | below this is "Weak"; `check` exits 1 |
 | | `StrongThreshold` | 60 | |
@@ -116,6 +122,25 @@ does treat 0 as level 1, but `Validate()` rejects 0. Code that builds a `RotateC
 calls `Validate()` fails; code that skips `Validate()` works. The CLI is unaffected because the flag
 default is 1.
 
+### `ImproveConfig` and `ImproveResult`
+
+| `ImproveConfig` field | Meaning |
+|---|---|
+| `Intensity` | how much of the original changes, 1–5 |
+| `MinScore` | score the result must reach, 0–100 |
+| `MinAdded` | random characters always appended, 0–`ImproveMaxAdded` |
+
+`DefaultImproveConfig()` returns `Intensity: 1, MinScore: 60, MinAdded: 12`. `Improve` calls
+`Validate()` itself.
+
+| `ImproveResult` field | JSON key | Meaning |
+|---|---|---|
+| `Password` | `password` | the improved password |
+| `ScoreBefore` / `ScoreAfter` | `score_before` / `score_after` | scores of the original and the result |
+| `Label` | `label` | label for `ScoreAfter` |
+| `RandomAdded` | `random_added` | random characters appended; class-fill characters are not counted |
+| `Changed` | `changed` | false when the original came back as it was |
+
 ### `ScoreResult`
 
 | Field | JSON | Meaning |
@@ -150,14 +175,15 @@ Every error string in the project lives here.
 |---|---|---|
 | `ErrWeak` | `check`, when score < 40 | 1 |
 | `ErrBreached` | `check --breach`, when found | 2 |
-| `ErrInvalidConfig` | the three `Validate()` methods | 3 |
-| `ErrInvalidConstraint` | rotator: bad count, empty base, bad bounds, nothing to vary, cannot shrink | 3 |
+| `ErrInvalidConfig` | the four `Validate()` methods; `RotateWithConfig` for a `MinScore` outside 0–100 | 3 |
+| `ErrInvalidConstraint` | rotator and improve: bad count, empty base, invalid UTF-8, bad bounds, nothing to vary, cannot shrink | 3 |
 | `ErrRandFailure` | rotator, when `crypto/rand` fails | 3 |
-| `ErrNoVariants` | rotator, when fewer unique variants exist than requested | 3 |
+| `ErrNoVariants` | rotator, when fewer variants exist, or pass the score gate, than requested | 3 |
+| `ErrTargetUnreached` | `Improve`, when `ImproveMaxAdded` characters leave the score below the target | 3 |
 
 ### `Msg*` format strings
 
-Grouped by area: config, generator, HIBP, rotator, CLI. Those beginning `%w:` take a sentinel as
+Grouped by area: config, generator, HIBP, rotator, improve, CLI. Messages that name a CLI flag (`MsgWarnLowMinAdded`, `MsgHintLowerMinScore`) sit in the CLI group; the core's own messages name none. Those beginning `%w:` take a sentinel as
 their first argument, so callers can test with `errors.Is`.
 
 **Not every error wraps a sentinel.** The generator messages (`MsgErrPasswordLength1`,
@@ -255,7 +281,11 @@ Leet character → plain letter. 16 entries covering 11 letters:
 5. Add the length bonus: `min((runes − 12) × 2, 15)` when longer than 12.
 6. Clamp to 0–100, set the label, then call `Suggest()`.
 
-### `calculateEntropy()` and `characterPoolSize()`
+### `classify()`, `calculateEntropy()` and `characterPoolSize()`
+
+`classify(password)` returns a `charClasses` (`lower`, `upper`, `digit`, `symbol`). Anything that is
+not a cased letter or a digit is a symbol, which includes spaces and letters with no case. `Score`
+and `Improve` both use it; `Suggest` keeps its own stricter `hasSymbols`.
 
 Entropy is `rune count × log2(pool size)`. The source comment calls it Shannon entropy; it is the
 simpler pool-size estimate, which assumes every character was chosen uniformly.
@@ -320,20 +350,27 @@ The source comment says "~200"; the slice holds 195. Expanding it from SecLists 
 
 ### `Improve(password, cfg)`
 
-Returns an `ImproveResult` (`Password`, `ScoreBefore`, `ScoreAfter`, `Label`, `RandomAdded`). Output is random.
+Returns an `ImproveResult` (`Password`, `ScoreBefore`, `ScoreAfter`, `Label`, `RandomAdded`,
+`Changed`). Output is random. It first calls `cfg.Validate()` and rejects an empty password and
+invalid UTF-8 (`ErrInvalidConstraint`).
 
-1. Score the password. At or above `cfg.MinScore`, return it unchanged.
+1. Score the password. Return it unchanged only when it is at or above `cfg.MinScore` **and**
+   `cfg.MinAdded` is 0. The score cannot tell `Password2024!` (68, Strong) from a strong
+   password, so with a non-zero `MinAdded` the steps below always run.
 2. Above intensity 1, apply `randomVariant` over `findMutations`, with `changesForIntensity`
    deciding how many positions change. At intensity 1 this step is skipped.
 3. `addMissingClasses`: make sure there is an uppercase letter, a lowercase letter, a digit and
-   a symbol. A missing case is fixed by flipping an existing letter only when a second letter of
-   the other case stays behind; otherwise a letter is appended. Digits and symbols are appended.
+   a symbol, as `classify` counts them. A missing case is fixed by flipping one randomly chosen
+   letter (`flipRandom`) only when a second letter of the other case stays behind; otherwise a
+   letter is appended. Digits and symbols are appended. These are not counted in `RandomAdded`.
 4. Append one random character at a time and rescore. Always append `cfg.MinAdded`; keep going
-   past that, up to `ImproveMaxAdded` (12), while the score is below the target.
-5. Below the target, return the best attempt with `ErrTargetUnreached`.
+   past that, up to `ImproveMaxAdded` (24) in all, while the score is below the target.
+5. Still below the target, return the result together with `ErrTargetUnreached`. This is rare:
+   it takes a base with heavy penalties, such as a 20-digit run, and a target near 100.
 
-At intensity 1 the original characters change only in case, so the result starts with the
-password the user typed. `Improve` does not remove sequences, repeats or keyboard walks; it
+At intensity 1 the original is left as it is, except for the one letter flipped to supply a
+missing case. Intensity 1 therefore means something different here than in `rotate`, where it
+changes one character. `Improve` does not remove sequences, repeats or keyboard walks; it
 adds enough characters to outweigh their penalty.
 
 **Why `MinAdded` exists.** `Score()` rates length and character variety. It does not notice a
@@ -343,7 +380,7 @@ cannot derive from the original, so 12 are added by default (`ImproveRecommended
 78 bits). A lower `MinAdded` is allowed; the CLI then prints `MsgWarnLowMinAdded` on stderr.
 
 `ImproveConfig.Validate()` rejects an intensity outside 1–5, a min score outside 0–100 and a
-min added outside 0–12. `DefaultImproveConfig()` returns `Intensity: 1, MinScore: 60, MinAdded: 12`.
+min added outside 0–24 (`ImproveMaxAdded`). `DefaultImproveConfig()` returns `Intensity: 1, MinScore: 60, MinAdded: 12`.
 
 ## `internal/core/suggester.go`
 
@@ -484,27 +521,44 @@ symbols with no leet meaning has few mutation points, so even level 5 changes li
 Picks `changes` distinct mutation points with `randomPermutation`, and for each picks one alternate
 at random. Returns a new rune slice. Any `crypto/rand` failure is wrapped in `ErrRandFailure`.
 
+### `variantSet`, `changeLevels()` and `mutationSpace()`
+
+`variantSet` collects distinct candidates for both paths. `offer(candidate)` counts it, skips a
+repeat, scores it when `minScore` is above 0, and keeps it or counts it as `rejected`.
+`searching()` is true while more variants are wanted and fewer than `budget` candidates
+(`count × RotateRandomAttempts + RotateCandidateBudget`) have been examined.
+
+`changeLevels(changes, points)` lists change counts in the order tried: the requested one, then
+larger ones up to `points`, then smaller ones down to 1. `mutationSpace(mutations, limit)` is the
+number of strings the mutations can produce, base included, capped at `limit`.
+
 ### `generateSubstitutionVariants()` — the same-length path
 
-1. **Random phase.** Draw up to `count × RotateRandomAttempts` random variants, keeping each one
-   not seen before. The base itself is pre-marked as seen.
-2. **Enumeration fallback.** If still short, walk `applyMutationCycle` for up to
-   `count × len(mutations) × 4` cycles, again keeping unseen results.
-3. If still short, return what was found **together with** `ErrNoVariants`.
+1. **Random phase, per change count.** For each level from `changeLevels`, draw random variants
+   and offer them. A level ends after `RotateStallLimit` draws in a row that repeat earlier
+   candidates, which means it is used up.
+2. **Enumeration.** If still short, walk `applyMutationCycle` over the whole mutation space when
+   it fits in the budget, which closes any gap the random draws left.
+3. If still short, return what was found **together with** `ErrNoVariants`. The message is
+   `MsgErrMinScoreShortfall` when the gate discarded at least one candidate, and
+   `MsgErrLimitedMutations` otherwise.
 
-The fallback exists for short passwords. `ab` has 11 variants in total but only 5 that change a
-single character, so `rotate ab -n 11` needs it. Variants produced by the fallback may change a
-different number of positions than the intensity asks for.
+The requested change count comes first, so `--intensity` holds whenever a variant at that level
+can pass the gate. `summer2024` has no one-change variant scoring 51, so `-i 1 --min-score 51`
+returns two-change variants. `ab` has 11 variants in total but only 5 that change a single
+character, so `rotate ab -n 11` also widens.
 
 ### `generateVariableLengthVariants()` — the variable-length path
 
 1. Find the length mutations.
 2. If the maximum is below the base length and there are no repeats to drop, fail
    (`ErrInvalidConstraint`).
-3. Loop up to `count × max(subMuts,1) × max(lenMuts,1) × 6` cycles, calling
-   `buildVariableLengthVariant` and keeping unseen results. A candidate that fails to build is
+3. Loop up to `count × max(subMuts,1) × max(lenMuts,1) × RotateLengthAttempts` cycles, and never
+   past the candidate budget, calling `buildVariableLengthVariant` and offering each result. A candidate that fails to build is
    skipped, except that `ErrRandFailure` aborts the whole call.
-4. If short: `ErrNoVariants`, with the partial list when there is one.
+4. If short: `ErrNoVariants`, with the partial list when there is one. The message names the
+   score gate when it discarded something, the length bounds when nothing could be built, and
+   the count otherwise.
 
 This path has **no enumeration fallback**. When the bounds allow shrinking but not growing, it can
 report fewer variants than exist.
@@ -633,7 +687,7 @@ Each command function takes `*bool` for the JSON flag; there is no global mutabl
 | `check [password\|-]` | `Score`, optionally `HIBPChecker.IsBreached` | `--breach`, `--breach-warn-only` | the full `ScoreResult` |
 | `suggest [password\|-]` | `Score` | none | `score`, `label`, `suggestions` |
 | `rotate [password\|-]` (alias `ssbd`) | `RotateWithConfig` | `--count/-n`, `--intensity/-i`, `--min-length`, `--max-length`, `--strict-length`, `--min-score` | `base`, `variants` |
-| `improve [password\|-]` | `Improve` | `--intensity/-i`, `--min-score`, `--min-added` | `password`, `score_before`, `score_after`, `label`, `random_added` |
+| `improve [password\|-]` | `Improve` | `--intensity/-i`, `--min-score`, `--min-added` | `password`, `score_before`, `score_after`, `label`, `random_added`, `changed` |
 | `bulk` | `Generate` × N | `--count/-n` plus every `generate` flag | `passwords` |
 
 Per-command notes:
@@ -644,8 +698,12 @@ Per-command notes:
   carries on. A found password is marked with `MarkBreached()`. Output is printed before the exit
   code is decided, so a weak password still shows its report.
 - **`suggest`** always exits 0, even for a weak password.
-- **`rotate`** calls `Validate()`, reads the password, then `RotateWithConfig`. On any error it
-  returns the error and prints nothing, so partial variants returned by the core are dropped.
+- **`rotate`** calls `Validate()`, reads the password, then `RotateWithConfig`. On a shortfall
+  (`ErrNoVariants` with variants) it prints the variants found, as text or JSON, and still
+  returns the error (exit 3). Any other error prints nothing.
+- **`improve`** prints the password reached even when `ErrTargetUnreached` comes back, then
+  returns that error with the hint to lower `--min-score` (exit 3). A result that still rates
+  Weak is printed and returns `ErrWeak` (exit 1). The low `--min-added` warning goes to stderr.
 - **`bulk`** does not validate `--count`. Zero prints nothing and exits 0. **A negative count
   panics** (`makeslice: cap out of range`).
 
@@ -664,7 +722,10 @@ re-measure before relying on them after a change.
 |---|---|---|
 | `GeneratorConfig` | 32 B | `int` 8, four `bool` 4, padding 4, `string` header 16 |
 | `PassphraseConfig` | 32 B | `int` 8, `string` header 16, two `bool` 2, padding 6 |
-| `RotateConfig` | 40 B | three `int` 24, `bool` 1, padding 7, `int` 8 |
+| `RotateConfig` | 48 B | three `int` 24, `bool` 1, padding 7, two `int` 16 |
+| `ImproveConfig` | 24 B | three `int` |
+| `ImproveResult` | 64 B | two `string` headers 32, three `int` 24, `bool` 1, padding 7 |
+| `variantSet` | 72 B | map pointer 8, slice header 24, five `int` 40 |
 | `ScoreResult` | 88 B | `int` 8, `string` 16, `float64` 8, two slice headers 48, `bool` 1, padding 7 |
 | `mutation` | 40 B | `int` 8, `rune` 4, padding 4, slice header 24 |
 | `lengthMutation` | 32 B | two `int` 16, `string` header 16 |
@@ -789,7 +850,7 @@ in the same package, so this is a call cycle between files, not an import cycle.
 | Code | Meaning | Which commands |
 |---|---|---|
 | 0 | success | all |
-| 1 | score below 40 | `check` only |
+| 1 | score below 40 | `check`, and `improve` when the result still rates Weak |
 | 2 | found in a breach | `check --breach` only |
 | 3 | operational error or invalid input | all |
 
@@ -820,8 +881,10 @@ as 1 with `exit status N` on stderr. Build the binary to see the real code.
 | Variable-length mode | any other use of `--min-length` / `--max-length`; at most ±3 |
 | Growing | insert, append, prepend |
 | Shrinking | only by dropping one character of a repeated run |
-| Short passwords | same-length mode falls back to exhaustive enumeration |
-| Too few variants | `ErrNoVariants`; the core returns partial results, the CLI discards them |
+| Score gate | tries the requested change count first, then the nearest others |
+| Short passwords | same-length mode fills gaps by exhaustive enumeration |
+| Too few variants | `ErrNoVariants`; the variants found are printed and the exit code is 3 |
+| Search limit | `count × 8 + 10000` candidates per call |
 
 ## Makefile targets
 
@@ -843,6 +906,7 @@ make check      ARGS="MyP@ssw0rd"
 make suggest    ARGS="hello123"
 make rotate     ARGS="p@sSwor4 --count 5 --intensity 3"
 make ssbd       ARGS="p@sSwor4 --count 5"
+make improve    ARGS="summer2024"
 make bulk       ARGS="--count 10 --length 16"
 ```
 
@@ -875,7 +939,7 @@ for those.
 
 ## Known defects found while writing this file
 
-None of these is fixed. All are listed in `WORKPLAN.md`.
+All are listed in `WORKPLAN.md`. The last one was fixed on 2027-01-02; the rest are open.
 
 | Defect | Where |
 |---|---|
@@ -887,23 +951,23 @@ None of these is fixed. All are listed in `WORKPLAN.md`.
 | `getPassword` ignores the `os.Stdin.Stat()` error | `main.go` |
 | Variable-length rotation can report fewer variants than exist when only shrinking is allowed | `generateVariableLengthVariants` |
 | Out-of-reach length bounds produce an inverted range in the error text | `RotateWithConfig` |
-| `rotate` discards partial variants on error | `rotateCmd` |
+| ~~`rotate` discards partial variants on error~~ (fixed 2027-01-02) | `rotateCmd` |
 
 ## Tests
 
 | Source | Test file | Tests | Covers |
 |---|---|---|---|
 | `generator.go` | `generator_test.go` | 12 | defaults, length, class presence, exclusion, passphrases |
-| `rotator.go` | `rotator_test.go` | 46 | same-length, length bounds, intensity, min score, randomness, non-Latin input, helpers |
+| `rotator.go` | `rotator_test.go` | 51 | same-length, length bounds, intensity, min score (widening, requested change count kept, shortfall cause, bounded search), randomness, non-Latin input, invalid UTF-8, helpers |
 | `scorer.go` | `scorer_test.go` | 11 | empty, common, leet, sequences, repeats, walks, bonus, labels |
 | `suggester.go` | `suggester_test.go` | 5 | short, missing classes, common, strong |
-| `improve.go` | `improve_test.go` | 11 | target reached at every intensity, missing classes, base kept at intensity 1, already strong, randomness, minimum random characters, target out of reach, validation |
+| `improve.go` | `improve_test.go` | 20 | target reached at every intensity, missing classes, which letter flips, class rule shared with the scorer, base kept at intensity 1 and changed above it, already at target with and without `MinAdded`, guessable base at target, randomness, minimum random characters, growth past the minimum, target out of reach, validation, invalid UTF-8 |
 | `wordlist.go` | `wordlist_test.go` | 2 | load, repeat load |
 | `hibp.go` | `hibp_test.go` | 0 | holds only the `NoOpChecker` double |
-| `main.go` | `main_test.go` | 8 | `ssbd` alias, JSON, rotate flags, rotate errors, stdin, `check` exit codes |
+| `main.go` | `main_test.go` | 19 | `ssbd` alias, JSON, rotate and improve flags and errors, partial results on a shortfall, weak result exit, warning on stderr, stdin, `check` exit codes |
 
-**80 test functions.** Statement coverage on the `main` working tree, 2026-12-30:
-`internal/core` 84.7%, `cmd/passforge` 47.0%.
+**120 test functions.** Statement coverage on the `feature/min-score-improve` working tree,
+2027-01-02: `internal/core` 85.4%, `cmd/passforge` 57.5%.
 
 Not tested at all: `HIBPChecker`, the `bulk` command, the hidden terminal prompt, and any
 `crypto/rand` failure path. There are no benchmarks.
@@ -912,6 +976,8 @@ Not tested at all: `HIBPChecker`, the `bulk` command, the hidden terminal prompt
 
 | Date | Change |
 |---|---|
+| 2027-01-02 | Every command has a long description and examples in `--help`; the root help lists exit codes; `make improve` added. |
+| 2027-01-02 | Review fixes. Rotate: `variantSet`, `changeLevels`, `mutationSpace`; one candidate budget; the gate keeps the requested change count when it can; shortfall message names the real cause; `meetsMinScore` removed. Improve: `ImproveMaxAdded` 12 → 24, `flipRandom`, `ImproveResult.Changed`, config validated in core. Both reject invalid UTF-8. `classify()` shared by `Score` and `Improve`. CLI prints partial results; `improve` exits 1 on a Weak result. `ErrInvalidConstraint` text is now "invalid constraint". |
 | 2027-01-01 | `improve.go` and the `improve` command added: `Improve()`, `ImproveConfig`, `ImproveResult`, `ErrTargetUnreached`, `ImproveMaxAdded`. |
 | 2027-01-01 | Score gate: `RotateConfig.MinScore` and `--min-score`. Both variant generators discard candidates below the gate (`meetsMinScore`); a shortfall returns `ErrNoVariants` naming the score. |
 | 2026-12-30 | Rotation made random; `RotateConfig.Intensity` and `--intensity/-i` added. Fixed a panic on letters with no case pair. This file rewritten against the source, keyed by symbol, with measured memory figures. |

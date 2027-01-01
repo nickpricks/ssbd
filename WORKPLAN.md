@@ -121,6 +121,12 @@ The following are deferred to **M1.x / v0.2.0 (CLI Polish)**:
 
 - `improve.go` — password improvement engine (`passforge improve`) — done 2027-01-01; does not yet break patterns (sequences, repeats, keyboard walks), it outgrows them by adding characters. `Score()` still rates a common password inside a longer string as strong (`Password4<u-E^9` scored 82), which is why `improve` always appends 12 random characters by default; a substring dictionary check in the scorer is open
 - Scoring gate — `--min-score` flag on `rotate` — done 2027-01-01
+- Review of both (2027-01-02, six reviewers, 22 findings) — fixed, except these left open on purpose:
+  - `improve --intensity 1` means "leave the original" while `rotate --intensity 1` changes one character; an intensity 0 for `improve` would align them
+  - `RotateWithConfig` does not call `Validate()`: the core treats intensity 0 as the default, `Validate()` rejects it
+  - `Suggest` keeps a stricter symbol rule (`hasSymbols`) than `classify()`, which `Score` and `Improve` share
+  - `improve --json` carries no warning field; the low `--min-added` warning goes to stderr only
+  - `ImproveResult.RandomAdded` does not count characters added to fill a missing class
 - CI pipeline (fmt, vet, staticcheck, test matrix)
 - GoReleaser + Homebrew tap
 - Expanded dictionary (~100k SecLists)
@@ -130,7 +136,7 @@ The following are deferred to **M1.x / v0.2.0 (CLI Polish)**:
 
 ### Rotate: open test gaps and findings (recorded 2026-12-30)
 
-Found while testing the random-rotation / `--intensity` change. None is fixed.
+Found while testing the random-rotation / `--intensity` change. Item 5 is fixed; the rest are open.
 
 | # | Item | Where | Note |
 |---|---|---|---|
@@ -138,7 +144,7 @@ Found while testing the random-rotation / `--intensity` change. None is fixed.
 | 2 | Dead guards, cannot be covered | `rotator.go`: `minLen < 1`, empty `lenMuts`, `step < 1`, three checks in `applyLengthMutation` | Remove or keep as defensive; decide |
 | 3 | Shrink-only bounds can report fewer variants than exist | `generateVariableLengthVariants` | Variable-length path has no enumeration fallback. Fails loudly (exit 3, partial results). Pinned by `TestRotateWithConfig_VariableLengthShortfall` |
 | 4 | Inverted range in error text | bounds more than 3 from base, e.g. `aabcdefgh --max-length 5` → "outside bounds [6, 5]" | Error is right, wording is wrong. Pinned by `TestRotateWithConfig_BoundsBeyondDeltaYieldNothing` |
-| 5 | Partial variants dropped by the CLI on error | `rotateCmd` in `main.go` | Core returns them; CLI prints only the error. Undecided |
+| 5 | ~~Partial variants dropped by the CLI on error~~ | `rotateCmd` in `main.go` | Fixed 2027-01-02: the variants found are printed, then the error (exit 3). Pinned by `TestRotateCmd_PrintsPartialResultsOnShortfall` |
 | 6 | Exit code 3 not directly tested | `main()` calls `os.Exit` | Tests only prove the error is not `ErrWeak`/`ErrBreached` |
 | 7 | Hidden terminal prompt untested | `getPassword` (50%) | Needs a real terminal; also discards the `os.Stdin.Stat()` error |
 | 8 | Flaky `TestGeneratePassphrase_Capitalize` | `generator_test.go` | Splits on `-`, but the wordlist has hyphenated words (`yo-yo`, `t-shirt`). Test bug; same hyphen makes `--separator -` output ambiguous |

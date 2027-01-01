@@ -1,7 +1,7 @@
 # PassForge - Implementation Plan & Recommendations
 
 > **Same Same But Different** — PassForge's signature rotation engine. One strong base, many unique variants.
-> `p@sSwor4 → P@sswor4 → pAs$wor4 → p@ssWor4 → pa$Swor4`
+> `p@sSwor4 → P@sSwor4 → p@sSw0r4 → pasSwor4 → p@$Swor4`
 
 ## Table of Contents
 
@@ -75,9 +75,9 @@ internal/core/
 
 1. **Config-driven.** All defaults live as named constants in `config.go` — no magic numbers in logic code.
 2. **`crypto/rand`** for cryptographic randomness everywhere.
-3. **Dictionary embedded at compile time** via `//go:embed`. No runtime file I/O.
-4. **HIBP behind an interface** — `BreachChecker` with `HIBPChecker` (real) and `NoOpChecker` (offline/testing).
-5. **Deterministic rotation** — `Rotate()` uses mixed-radix enumeration for reproducible variant sequences. `RotateWithConfig()` extends this with variable-length mutations (insert, append, prepend, drop-repeat) constrained by `MinLength`/`MaxLength`.
+3. **Data compiled into the binary.** The EFF wordlist via `//go:embed`; the common-password list as a Go slice. No runtime file I/O.
+4. **HIBP behind an interface** — `BreachChecker` with `HIBPChecker` (real). The `NoOpChecker` double lives in `hibp_test.go` (tests only).
+5. **Random rotation** — variants change randomly chosen positions via `crypto/rand`; `--intensity` (1–5) sets how many. Sequences are not reproducible (remembering them is the vault's job). Mixed-radix enumeration is the fallback when a short password runs out of random variants. `RotateWithConfig()` extends this with variable-length mutations (insert, append, prepend, drop-repeat) constrained by `MinLength`/`MaxLength`.
 
 ### 2.2 CLI (`cmd/passforge`)
 
@@ -123,18 +123,20 @@ Built with `cobra`. Six subcommands:
 |---|---|
 | GitHub Releases | Cross-compiled binaries via GoReleaser |
 | Homebrew | `brew install passforge/tap/passforge` |
-| Go install | `go install github.com/<user>/passforge/cmd/passforge@latest` |
+| Go install | `go install github.com/<user>/passforge/cmd/passforge@latest` — blocked: `go.mod` declares `github.com/passforge/passforge`, the repo is `github.com/nickpricks/ssbd` |
 | Docker | Minimal scratch-based image |
 
-### CI Pipeline (planned)
+### CI Pipeline
+
+Written, not yet run (no workflow run or `v*` tag as of 2026-12-30):
 
 ```
-on push to main:
-  → go fmt / go vet / staticcheck
-  → go test ./...
-  → go build (linux, macos, windows × amd64, arm64)
-  → goreleaser on tag
+.github/workflows/ci.yml       on push / PR to main:  go vet → go test -v -race → go build
+.github/workflows/release.yml  on v* tag:             goreleaser release --clean
+                               (linux, darwin, windows × amd64, arm64)
 ```
+
+Still planned: `go fmt` check, `staticcheck`, `govulncheck`, OS test matrix.
 
 ---
 
@@ -180,6 +182,8 @@ on push to main:
 | Build status | All tests pass |
 | Race conditions | None detected |
 
+**Re-measured 2026-12-30 (main branch, after the random-rotation change and its tests):** core coverage 84.7%, CLI coverage 47.0%, 80 test functions, no benchmarks (`make bench` runs nothing). `HIBPChecker` has no tests.
+
 **Strengths**:
 - Cryptographically sound (crypto/rand, Fisher-Yates, k-anonymity HIBP)
 - Clean architecture (core logic fully separated from CLI)
@@ -189,7 +193,7 @@ on push to main:
 **Weaknesses (at time of audit — all fixed in v0.1.6)**:
 - ~~Entropy calculation bug (symbol pool 32 vs actual 30)~~ ✅ Fixed: SymbolPoolSize corrected
 - ~~Sparse CLI test coverage~~ ✅ Fixed: CLI integration tests added
-- No CI/release pipeline *(still outstanding — v0.2.0)*
+- No CI/release pipeline *(workflows and GoReleaser config written, not yet run — v0.2.0)*
 - ~~Passwords visible in process arguments~~ ✅ Fixed: stdin/prompt input via `getPassword()`
 - ~~Panic on missing embed (wordlist.go)~~ ✅ Fixed: wordlist size validation added
 
@@ -198,10 +202,10 @@ on push to main:
 | Item | Location | Reason | Risk |
 |------|----------|--------|------|
 | `normalizeBase()` | `rotator.go` | Dead code, never called | ✅ **Removed in v0.1.6** |
-| `cmd/passforge-web/` | Empty directory | Placeholder with no files | None — still present |
-| `cmd/passforge-desktop/` | Empty directory | Placeholder with no files | None — still present |
+| `cmd/passforge-web/` | Empty directory | Placeholder with no files | None — local only, git does not track it |
+| `cmd/passforge-desktop/` | Empty directory | Placeholder with no files | None — local only, git does not track it |
 | `improve` from v0.1.5 scope | README.md, PLAN.md | Promised but not implemented; move to future milestone | Deferred to v0.2.0 |
-| Symbol pool `32` hardcode | `scorer.go` | Correction, not removal; actual charset is 31 | ✅ **Fixed in v0.1.6** |
+| Symbol pool `32` hardcode | `scorer.go` | Correction, not removal | ⚠️ Changed to `31` in v0.1.6, but `symbolChars` in `generator.go` has 30 characters and the value is still an inline literal |
 | `NoOpChecker` in prod code | `hibp.go` | Test mock in production file | ✅ **Moved to test file in v0.1.6** |
 | Global `jsonOutput` var | `main.go` | Mutable global state | ✅ **Replaced with pointer passing in v0.1.6** |
 
@@ -247,10 +251,10 @@ on push to main:
 
 | Aspect | Personal Tool | Public Tool | PassForge Today |
 |--------|--------------|-------------|----------------|
-| Distribution | `go install` | Homebrew, Docker, Releases | No release pipeline *(v0.2.0)* |
+| Distribution | `go install` | Homebrew, Docker, Releases | Release workflow written, never run *(v0.2.0)* |
 | Error handling | Panics OK | Must never panic | ✅ Typed errors, no panics |
 | Security | Trust yourself | Assume hostile env | ✅ Stdin input, HIBP hard-fail |
-| Testing | Manual smoke | CI + cross-platform | Tests pass, no CI *(v0.2.0)* |
+| Testing | Manual smoke | CI + cross-platform | Tests pass; CI workflow written, never run *(v0.2.0)* |
 | Versioning | Git tags | SemVer + changelog | No releases *(v0.2.0)* |
 
 ### Recommended Path
@@ -314,7 +318,7 @@ Two approaches:
 
 - [x] `rotator.go` — rotation variant engine ("Same Same But Different")
   - Substitution-map cycling (leet/case/symbol)
-  - Mixed-radix enumeration for deterministic variant generation
+  - Mixed-radix enumeration for deterministic variant generation *(superseded 2026-12-30: variants are now random with `--intensity`; enumeration is only the fallback)*
   - Dedup: no two variants in a sequence are identical
 - [x] CLI: `passforge rotate <password> --count N` (alias: `ssbd`)
 - [x] Unit tests for rotator (uniqueness, dedup, edge cases, alias)
@@ -324,7 +328,7 @@ Two approaches:
   - Variants can grow or shrink by 1-3 chars within bounds
   - `--strict-length` flag for exact-length matching (current behavior, backward compat)
 
-### M1.6: Security Hardening (from [Code Review](review.md)) — Done
+### M1.6: Security Hardening (from [Code Review](../review.md)) — Done
 
 - [x] **P1 — Critical: Stdin password input** — read from stdin or prompt with hidden echo to avoid process-table exposure (`cmd/passforge/main.go`)
 - [x] **P2 — Critical: HIBP hard-fail** — when `--breach` is explicit and the check fails, exit with code 3 instead of degrading to "not breached." Add `--breach-warn-only` for soft-failure opt-in (`cmd/passforge/main.go`)
@@ -350,9 +354,13 @@ Two approaches:
 - [ ] Scoring gate — reject variants that fall below a configurable strength threshold
   - Filter `Rotate()` output through `Score()`, keep only variants >= threshold
   - CLI: `--min-score` flag on `rotate` command
-- [ ] Benchmarks for all algos
-- [ ] CI pipeline (fmt, vet, staticcheck, test, build matrix)
-- [ ] GoReleaser for cross-compiled binaries
+- [ ] Benchmarks for all algos (none exist today)
+- [ ] CI pipeline — `ci.yml` covers vet, test -race, build; fmt, staticcheck and test matrix still open; not yet run
+- [ ] GoReleaser for cross-compiled binaries — `.goreleaser.yaml` + `release.yml` written; no release cut
+- [x] `--version` flag (done 2026-12-30, uncommitted) — add `version`/`commit`/`date` vars and `rootCmd.Version` in `main.go` (GoReleaser already passes them via ldflags)
+- [ ] `HIBPChecker` tests against an `httptest` server; `bulk` CLI test
+- [ ] Symbol pool size — reconcile scorer literal `31` with the 30-character `symbolChars`, move to a named constant
+- [ ] Fix module path (`github.com/passforge/passforge` → repo path) so `go install` works
 - [ ] Homebrew tap
 - [ ] Expanded dictionary (~100k entries from SecLists)
 - [ ] Shell completions (bash/zsh/fish)
@@ -365,6 +373,10 @@ Two approaches:
 - [ ] `passforge vault` CLI commands (store, get, list, history)
 - [ ] `VaultSyncer` interface (Git driver default)
 - [ ] Design spec: `docs/specs/2026-03-23-password-vault-design.md`
+
+### Side track: SSBD Mini (Go + Rust, stdlib only) — Not started
+
+- [ ] 17-task plan: `docs/plans/2026-11-03-ssbd-mini-cli.md` — from-scratch reimplementations of v1 rotation under `mini/go` and `mini/rust`, cross-checked against one fixture
 
 ### M3: Web (Go + Fiber)
 
@@ -411,7 +423,7 @@ Two approaches:
 
 A full automated code review was performed on 2026-03-05 using three specialized agents (code review, silent failure analysis, type design analysis). The review identified 2 critical, 3 high, 6 medium, and 4 low severity issues.
 
-The findings are tracked as **M1.6: Security Hardening** in the roadmap above. For the complete review with code samples, recommendations, and type design ratings, see [review.md](review.md).
+The findings are tracked as **M1.6: Security Hardening** in the roadmap above. For the complete review with code samples, recommendations, and type design ratings, see [review.md](../review.md).
 
 **Key themes:**
 - **Security** — passwords visible in process args, HIBP failures silently downgraded
@@ -437,4 +449,4 @@ The findings are tracked as **M1.6: Security Hardening** in the roadmap above. F
 
 ---
 
-*Originally created as the implementation plan. Sections 6–9 consolidated from PLAUDE.md (codebase audit, March 2026). Updated 2026-04-01.*
+*Originally created as the implementation plan. Sections 6–9 consolidated from PLAUDE.md (codebase audit, March 2026). Updated 2026-04-01; status re-verified against code 2026-12-30.*

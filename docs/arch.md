@@ -3,7 +3,7 @@
 Complete project structure, file reference, and setup guide.
 
 > **Same Same But Different** — PassForge's signature rotation engine. One strong base, many unique variants.
-> `p@sSwor4 → P@sswor4 → pAs$wor4 → p@ssWor4 → pa$Swor4`
+> `p@sSwor4 → P@sSwor4 → p@sSw0r4 → pasSwor4 → p@$Swor4`
 
 ---
 
@@ -14,9 +14,10 @@ passforge/
 │
 ├── cmd/                            # Executable entry points (one per target)
 │   ├── passforge/                  # CLI application
-│   │   └── main.go                # Cobra command definitions, flag bindings, output formatting
-│   ├── passforge-web/             # Web server (M2 — Fiber) [placeholder]
-│   └── passforge-desktop/         # Desktop app (M3 — Fyne) [placeholder]
+│   │   ├── main.go                # Cobra command definitions, flag bindings, output formatting
+│   │   └── main_test.go           # CLI tests: ssbd alias, JSON, length flags, check exit codes
+│   ├── passforge-web/             # Web server (M3 — Fiber) [planned; empty dir, not tracked by git]
+│   └── passforge-desktop/         # Desktop app (M4 — Fyne) [planned; empty dir, not tracked by git]
 │
 ├── internal/                       # Private packages (not importable by external code)
 │   └── core/                      # Shared library — the brains of PassForge
@@ -35,10 +36,12 @@ passforge/
 │       ├── rotator_test.go        # Tests: rotation variants, uniqueness, dedup, edge cases
 │       ├── scorer_test.go         # Tests: scoring, penalties, leet-speak, labels
 │       ├── suggester_test.go      # Tests: suggestion output for various password types
-│       ├── hibp_test.go           # Tests: HIBP check logic and NoOpChecker
+│       ├── hibp_test.go           # NoOpChecker test double only — no HIBPChecker tests yet
 │       └── wordlist_test.go       # Tests: wordlist loading, word count, idempotency
 │
 ├── Makefile                       # Build, test, bench, vet, fmt — all common tasks
+├── .goreleaser.yaml               # GoReleaser config — cross-compiled release binaries
+├── .github/workflows/             # ci.yml (vet, test -race, build) and release.yml (GoReleaser on v* tag)
 ├── .gitignore                     # Go binaries, IDE files, .env, .claude/, OS junk
 ├── go.mod                         # Go module definition and direct dependencies
 ├── go.sum                         # Dependency checksums (auto-managed by Go)
@@ -47,15 +50,17 @@ passforge/
 ├── CLAUDE.md                      # Claude Code guidance for AI assistants working in this repo
 ├── WORKPLAN.md                    # Completed sprint tracker for v0.1.6 Security Hardening
 ├── docs/                          # All documentation (except README)
-│   ├── PLAN.md                    # Full implementation plan, architecture decisions, risk register
 │   ├── review.md           # Code review findings
 │   ├── README.md                  # Documentation index
 │   ├── arch.md                    # This file — project structure, file map, setup guide
 │   ├── help.md                    # Internal process overview (how scoring, generation, etc. work)
 │   ├── help_ext.md                # External package reference (cobra, pflag, stdlib usage)
-│   ├── man.md                     # Detailed line-by-line source code documentation
-│   └── specs/
-│       └── 2026-03-23-password-vault-design.md  # Password Vault design spec (v0.3.0)
+│   ├── man.md                     # Symbol-by-symbol source reference
+│   ├── specs/
+│   │   └── 2026-03-23-password-vault-design.md  # Password Vault design spec (v0.3.0)
+│   └── plans/
+│       ├── 2026-02-24-initial-plan.md           # Initial plan: architecture decisions, roadmap, risk register
+│       └── 2026-11-03-ssbd-mini-cli.md          # Plan: stdlib-only Go + Rust mini rotation CLIs
 ```
 
 ---
@@ -68,12 +73,12 @@ passforge/
 |---|---|---|
 | [README.md](../README.md) | Project overview — what PassForge is, features, tech stack, roadmap | Everyone (first thing you read) |
 | [CLAUDE.md](../CLAUDE.md) | Claude Code guidance — build commands, architecture summary, conventions, project status | AI assistants and contributors using Claude Code |
-| [PLAN.md](PLAN.md) | Implementation plan + codebase audit — platform strategy, milestones, feature tiers, design decisions, risk register | Contributors, architects |
+| [plans/2026-02-24-initial-plan.md](plans/2026-02-24-initial-plan.md) | Implementation plan + codebase audit — platform strategy, milestones, feature tiers, design decisions, risk register | Contributors, architects |
 | [review.md](review.md) | Code review findings — issues identified during automated review | Contributors, maintainers |
 | [arch.md](arch.md) | This file — directory structure, file map, setup/run instructions | New developers, onboarding |
 | [help.md](help.md) | Internal process overview — how generation, scoring, suggestions, breach checking work at a high level | Developers wanting to understand the logic |
 | [help_ext.md](help_ext.md) | External package reference — what cobra, pflag, mousetrap do and how we use them; notable stdlib packages | Developers new to the dependencies |
-| [man.md](man.md) | Detailed line-by-line source documentation — every function, every design decision | Deep reference when reading source code |
+| [man.md](man.md) | Symbol-by-symbol source reference — every function, known quirks, measured memory | Deep reference when reading source code |
 | [WORKPLAN.md](../WORKPLAN.md) | Completed sprint tracker for v0.1.6 Security Hardening — broken down tasks and progress | Historical reference |
 
 ### Reading order for new contributors
@@ -84,7 +89,7 @@ passforge/
 4. **help.md** — how do the internals work?
 5. **help_ext.md** — what are the external dependencies?
 6. **man.md** — deep dive into specific files/functions
-7. **PLAN.md** — future plans, architecture decisions, and codebase audit
+7. **plans/2026-02-24-initial-plan.md** — future plans, architecture decisions, and codebase audit
 8. **WORKPLAN.md** — completed sprint tracker for v0.1.6
 
 ### Source Files
@@ -110,20 +115,20 @@ A central dictionary of all `Err...` base errors and `Msg...` string formatting 
 
 #### `internal/core/config.go`
 
-Data types only — no logic. Defines:
+Data types, named constants (defaults, thresholds, penalties) and `Validate()` methods. Defines:
 - `GeneratorConfig` — length, character class toggles, exclusion list
 - `PassphraseConfig` — word count, separator, capitalization, number suffix
-- `RotateConfig` — count, min/max length, strict-length toggle
+- `RotateConfig` — count, min/max length, strict-length toggle, intensity
 - `ScoreResult` — score, label, entropy, penalties, suggestions, breach flag
 - `LabelForScore()` — maps 0-100 score to Weak/Fair/Strong/Very Strong
 
 #### `internal/core/generator.go`
 
 Two public functions:
-- `Generate(cfg)` — builds charset from config, picks random characters via `crypto/rand`, ensures all enabled classes are represented
+- `Generate(cfg)` — builds charset from config, reserves one random position per enabled class, then fills the rest from the full charset via `crypto/rand`
 - `GeneratePassphrase(cfg)` — picks random words from EFF list, optionally capitalizes and appends a digit
 
-Helper functions: `buildCharset()`, `ensureClasses()`, `containsAnyOf()`, `cryptoRandInt()`
+Helper functions: `buildCharset()`, `enabledClassChars()`, `filterExcluded()`, `countEnabledClasses()`, `randomPermutation()`, `cryptoRandInt()`
 
 #### `internal/core/scorer.go`
 
@@ -151,9 +156,9 @@ HIBP k-anonymity protocol:
 2. Send first 5 hex chars to `api.pwnedpasswords.com/range/`
 3. Check if remaining 35 chars appear in the response
 
-Defines `BreachChecker` interface with two implementations:
+Defines the `BreachChecker` interface:
 - `HIBPChecker` — real HTTP client with 5s timeout and an `io.LimitReader` (1 MiB cap) to prevent DoS from maliciously large responses
-- `NoOpChecker` — always returns false (offline/testing)
+- `NoOpChecker` — always returns false; defined in `hibp_test.go`, so it is available to tests only
 
 #### `internal/core/rotator.go`
 
@@ -161,7 +166,7 @@ The "Same Same But Different" engine. Two public functions:
 - `Rotate(base, count)` — v1 API, same-length substitution-only variants (delegates to `RotateWithConfig` with `StrictLength: true`)
 - `RotateWithConfig(base, cfg)` — v2 API with full configuration: variable-length variants via insertions, appends, prepends, and repeat-dropping, constrained by `MinLength`/`MaxLength` (±3 chars from base)
 
-Uses mixed-radix enumeration for substitution mutations, two-phase pipeline for length mutations. Deduplicates against the base and all prior variants.
+Substitution mutations hit randomly chosen positions (`crypto/rand`), with `RotateConfig.Intensity` (1–5) setting how many; mixed-radix enumeration is the fallback for short passwords. Length mutations use a two-phase pipeline (random substitution variant, then length changes) with no enumeration fallback. Characters with no alternate, including letters with no case pair, are never changed. Deduplicates against the base and all prior variants.
 
 #### `internal/core/wordlist.go`
 
@@ -169,9 +174,9 @@ Loads the EFF Large Wordlist (7776 words) via `//go:embed`. Parses the tab-separ
 
 #### Test Files
 
-All tests live alongside the code they test in `internal/core/`:
+Tests live alongside the code they test. `cmd/passforge/main_test.go` covers the CLI (ssbd alias, JSON output, length and intensity flags, rotate error paths, stdin input, `check` exit codes); the rest are in `internal/core/`:
 - `generator_test.go` — default config, custom lengths, character classes, exclusions, invalid input, uniqueness
-- `rotator_test.go` — variant uniqueness, dedup, count validation, empty input, limited mutation points, structure preservation, variable-length growth/shrink, strict-length override, bounds validation, length mutation helpers
+- `rotator_test.go` — variant uniqueness, dedup, count validation, empty input, limited mutation points, structure preservation, variable-length growth/shrink, strict-length override, bounds validation, length mutation helpers, intensity levels, spread of random changes, enumeration fallback, non-Latin input, shortfall errors. Rotation output is random, so these assert properties (count, uniqueness, length, positions changed), never exact strings
 - `scorer_test.go` — empty passwords, common passwords, leet-speak, sequences, repeats, keyboard walks, strong passwords, length bonus, labels, generated-password-is-strong integration test
 - `suggester_test.go` — short passwords, missing classes, common passwords, strong passwords
 - `wordlist_test.go` — word count (7776), known words, idempotent loading
@@ -189,7 +194,7 @@ All tests live alongside the code they test in `internal/core/`:
 
 ```bash
 # Clone
-git clone https://github.com/<user>/passforge.git
+git clone https://github.com/nickpricks/ssbd.git passforge
 cd passforge
 
 # Download dependencies
@@ -224,7 +229,7 @@ go install ./cmd/passforge
 ./passforge bulk --count 10 --length 16 --json
 
 # Generate digits-only PIN
-./passforge generate --length 6 --upper=false --lower=false --symbols=false
+./passforge generate --length 6 --no-upper --no-lower --no-symbols
 
 # Exclude ambiguous characters
 ./passforge generate --length 20 --exclude "0OIl1"
@@ -261,7 +266,7 @@ A `Makefile` is provided for common tasks. Run `make help` to see all targets.
 
 ```bash
 make build                    # Build the passforge binary
-make run ARGS="generate -l 20"  # Run without building
+make generate ARGS="-l 20"    # Run without building (one target per subcommand)
 make test                     # All tests (verbose)
 make bench                    # Benchmarks with memory stats
 make vet                      # Static analysis
@@ -288,7 +293,7 @@ go run ./cmd/passforge generate --length 20
 ┌─────────────────────────────────────────────────────────┐
 │                     User Interface                       │
 ├──────────────┬──────────────────┬───────────────────────┤
-│  CLI (cobra) │  Web (Fiber) M2  │  Desktop (Fyne) M3   │
+│  CLI (cobra) │  Web (Fiber) M3  │  Desktop (Fyne) M4   │
 │  cmd/passforge│ cmd/passforge-web│ cmd/passforge-desktop │
 └──────┬───────┴────────┬─────────┴──────────┬────────────┘
        │                │                    │

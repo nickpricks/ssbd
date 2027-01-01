@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"unicode"
@@ -394,4 +395,307 @@ func normalizeBase(password string) string {
 		}
 	}
 	return sb.String()
+}
+
+// changedPositions returns the rune indices where variant differs from base.
+// Both must have the same rune length.
+func changedPositions(t *testing.T, base, variant string) []int {
+	t.Helper()
+	b, v := []rune(base), []rune(variant)
+	if len(b) != len(v) {
+		t.Fatalf("length mismatch: base %d, variant %d (%q)", len(b), len(v), variant)
+	}
+	var changed []int
+	for i := range b {
+		if b[i] != v[i] {
+			changed = append(changed, i)
+		}
+	}
+	return changed
+}
+
+func TestRotate_DefaultIntensityChangesOneChar(t *testing.T) {
+	base := strings.Repeat("a", 24)
+	variants, err := Rotate(base, 10)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for i, v := range variants {
+		if got := len(changedPositions(t, base, v)); got != 1 {
+			t.Errorf("variant %d %q: changed %d positions, want 1", i, v, got)
+		}
+	}
+}
+
+func TestRotate_ChangesSpreadAcrossPositions(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	variants, err := Rotate(base, 30)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	touched := make(map[int]bool)
+	for _, v := range variants {
+		for _, p := range changedPositions(t, base, v) {
+			touched[p] = true
+		}
+	}
+	// A left-to-right enumeration touches at most 3 positions in 30 variants.
+	if len(touched) < 8 {
+		t.Errorf("30 variants touched only %d distinct positions, want at least 8", len(touched))
+	}
+}
+
+func TestChangesForIntensity(t *testing.T) {
+	tests := []struct {
+		level, points, want int
+	}{
+		{1, 24, 1},
+		{2, 24, 4},
+		{3, 24, 8},
+		{4, 24, 12},
+		{5, 24, 16},
+		{3, 8, 3},  // 2.67 rounds up
+		{2, 8, 1},  // 1.33 rounds down
+		{3, 1, 1},  // never below one
+		{5, 2, 1},  // 1.33 rounds down
+		{0, 24, 1}, // zero value means default
+		{9, 24, 1}, // unknown level falls back to default
+	}
+	for _, tt := range tests {
+		if got := changesForIntensity(tt.level, tt.points); got != tt.want {
+			t.Errorf("changesForIntensity(%d, %d) = %d, want %d", tt.level, tt.points, got, tt.want)
+		}
+	}
+}
+
+func TestRotateWithConfig_IntensityChangesFraction(t *testing.T) {
+	base := strings.Repeat("a", 24)
+	want := map[int]int{1: 1, 2: 4, 3: 8, 4: 12, 5: 16}
+	for level, changes := range want {
+		variants, err := RotateWithConfig(base, RotateConfig{Count: 5, Intensity: level})
+		if err != nil {
+			t.Fatalf("intensity %d: unexpected error: %v", level, err)
+		}
+		for _, v := range variants {
+			if got := len(changedPositions(t, base, v)); got != changes {
+				t.Errorf("intensity %d variant %q: changed %d positions, want %d", level, v, got, changes)
+			}
+		}
+	}
+}
+
+func TestRotate_SmallSpaceFallsBackToEnumeration(t *testing.T) {
+	// "ab" has 11 variants in total but only 5 that change a single character.
+	variants, err := Rotate("ab", 11)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	seen := map[string]bool{"ab": true}
+	for _, v := range variants {
+		if seen[v] {
+			t.Errorf("duplicate or base variant %q", v)
+		}
+		seen[v] = true
+	}
+	if len(variants) != 11 {
+		t.Errorf("got %d variants, want 11", len(variants))
+	}
+
+	partial, err := Rotate("ab", 12)
+	if !errors.Is(err, ErrNoVariants) {
+		t.Errorf("want ErrNoVariants for 12 of 11, got %v", err)
+	}
+	if len(partial) != 11 {
+		t.Errorf("got %d partial variants, want 11", len(partial))
+	}
+}
+
+func TestRotateConfig_ValidateIntensity(t *testing.T) {
+	for _, level := range []int{0, -1, 6} {
+		cfg := RotateConfig{Count: 1, Intensity: level}
+		if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("intensity %d: want ErrInvalidConfig, got %v", level, err)
+		}
+	}
+	for level := MinRotateIntensity; level <= MaxRotateIntensity; level++ {
+		cfg := RotateConfig{Count: 1, Intensity: level}
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("intensity %d: unexpected error: %v", level, err)
+		}
+	}
+}
+
+func TestFindMutations_NoEmptyAlternates(t *testing.T) {
+	// Letters with no case pair and no leet form must not become mutation points.
+	for _, base := range []string{"पासवर्ड", "straße", "密码", "aß"} {
+		for _, m := range findMutations([]rune(base)) {
+			if len(m.alternates) == 0 {
+				t.Errorf("%q: position %d (%q) has no alternates", base, m.pos, m.original)
+			}
+		}
+	}
+}
+
+func TestRotate_CaselessScriptDoesNotPanic(t *testing.T) {
+	if _, err := Rotate("पासवर्ड", 3); !errors.Is(err, ErrInvalidConstraint) {
+		t.Errorf("want ErrInvalidConstraint for a password with nothing to vary, got %v", err)
+	}
+	variants, err := RotateWithConfig("straße", RotateConfig{Count: 5, Intensity: 5})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(variants) != 5 {
+		t.Errorf("got %d variants, want 5", len(variants))
+	}
+}
+
+func TestRotateWithConfig_BoundsEqualToBaseUseFullSpace(t *testing.T) {
+	// Bounds that pin the length to the base must reach every same-length variant.
+	variants, err := RotateWithConfig("ab", RotateConfig{Count: 11, MinLength: 2, MaxLength: 2})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(variants) != 11 {
+		t.Errorf("got %d variants, want 11", len(variants))
+	}
+}
+
+// assertVariants checks the invariants every successful rotation must hold:
+// the requested count, no duplicates, no copy of the base, lengths in bounds.
+func assertVariants(t *testing.T, base string, variants []string, count, minLen, maxLen int) {
+	t.Helper()
+	if len(variants) != count {
+		t.Errorf("got %d variants, want %d", len(variants), count)
+	}
+	seen := map[string]bool{base: true}
+	for _, v := range variants {
+		if seen[v] {
+			t.Errorf("duplicate or base variant %q", v)
+		}
+		seen[v] = true
+		if n := len([]rune(v)); n < minLen || n > maxLen {
+			t.Errorf("variant %q length %d outside [%d, %d]", v, n, minLen, maxLen)
+		}
+	}
+}
+
+func TestRotateWithConfig_ShrinkOnlyBounds(t *testing.T) {
+	// Both bounds sit below the base length, so every variant must be shorter.
+	base := "aabbcc"
+	variants, err := RotateWithConfig(base, RotateConfig{Count: 5, MinLength: 4, MaxLength: 5})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertVariants(t, base, variants, 5, 4, 5)
+}
+
+func TestRotateWithConfig_MustGrowWithRepeats(t *testing.T) {
+	// Both bounds sit above the base length. Repeat runs add drop candidates,
+	// which growing must skip without producing an undersized variant.
+	base := "aabb"
+	variants, err := RotateWithConfig(base, RotateConfig{Count: 30, MinLength: 5, MaxLength: 7})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertVariants(t, base, variants, 30, 5, 7)
+}
+
+func TestRotateWithConfig_MaxLengthClampedToDelta(t *testing.T) {
+	base := "abc"
+	variants, err := RotateWithConfig(base, RotateConfig{Count: 10, MaxLength: 100})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertVariants(t, base, variants, 10, len(base), len(base)+MaxLengthDelta)
+}
+
+func TestRotateWithConfig_VariableLengthShortfall(t *testing.T) {
+	// "aab" can only keep its length or drop one character, so 50 is out of reach.
+	partial, err := RotateWithConfig("aab", RotateConfig{Count: 50, MinLength: 2, MaxLength: 3})
+	if !errors.Is(err, ErrNoVariants) {
+		t.Fatalf("want ErrNoVariants, got %v", err)
+	}
+	if len(partial) == 0 || len(partial) >= 50 {
+		t.Errorf("got %d partial variants, want some but fewer than 50", len(partial))
+	}
+	assertVariants(t, "aab", partial, len(partial), 2, 3)
+}
+
+func TestRotateWithConfig_BoundsBeyondDeltaYieldNothing(t *testing.T) {
+	tests := []struct {
+		name string
+		base string
+		cfg  RotateConfig
+	}{
+		{"more than three below base", "aabcdefgh", RotateConfig{Count: 1, MinLength: 1, MaxLength: 5}},
+		{"more than three above base", "abc", RotateConfig{Count: 1, MinLength: 50, MaxLength: 100}},
+	}
+	for _, tt := range tests {
+		variants, err := RotateWithConfig(tt.base, tt.cfg)
+		if !errors.Is(err, ErrNoVariants) {
+			t.Errorf("%s: want ErrNoVariants, got %v", tt.name, err)
+		}
+		if len(variants) != 0 {
+			t.Errorf("%s: got %d variants, want none", tt.name, len(variants))
+		}
+	}
+}
+
+func TestRotateWithConfig_IntensityOnVariableLength(t *testing.T) {
+	base := strings.Repeat("a", 24)
+	cfg := RotateConfig{Count: 12, Intensity: 3, MinLength: 24, MaxLength: 25}
+	variants, err := RotateWithConfig(base, cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	sameLength := 0
+	for _, v := range variants {
+		if len([]rune(v)) != len(base) {
+			continue // an inserted character shifts positions, so only compare equal lengths
+		}
+		sameLength++
+		if got := len(changedPositions(t, base, v)); got != 8 {
+			t.Errorf("variant %q: changed %d positions, want 8", v, got)
+		}
+	}
+	if sameLength == 0 {
+		t.Error("expected at least one variant at the base length")
+	}
+}
+
+func TestRotateWithConfig_HighIntensityOneMutablePosition(t *testing.T) {
+	// Only "a" can vary, so the intensity fraction must clamp to that one position.
+	base := "a999"
+	variants, err := RotateWithConfig(base, RotateConfig{Count: 3, Intensity: MaxRotateIntensity})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertVariants(t, base, variants, 3, len(base), len(base))
+	for _, v := range variants {
+		if !strings.HasSuffix(v, "999") {
+			t.Errorf("variant %q changed an immutable digit", v)
+		}
+	}
+}
+
+func TestRotate_LeavesCaselessLettersUntouched(t *testing.T) {
+	base := "straße"
+	variants, err := RotateWithConfig(base, RotateConfig{Count: 10, Intensity: MaxRotateIntensity})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, v := range variants {
+		if []rune(v)[4] != 'ß' {
+			t.Errorf("variant %q changed ß, which has no case pair or leet form", v)
+		}
+	}
+}
+
+func TestRotateConfig_ValidateCount(t *testing.T) {
+	for _, count := range []int{0, -1} {
+		cfg := RotateConfig{Count: count, Intensity: DefaultRotateIntensity}
+		if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("count %d: want ErrInvalidConfig, got %v", count, err)
+		}
+	}
 }

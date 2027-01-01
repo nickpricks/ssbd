@@ -11,26 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newRootCmd builds the full CLI command tree (mirrors main()).
-func newRootCmd() *cobra.Command {
-	var jsonOutput bool
-	rootCmd := &cobra.Command{
-		Use:   "passforge",
-		Short: "Password generator, strength checker, and suggestion engine",
-	}
-
-	rootCmd.PersistentFlags().BoolVar(&jsonOutput, "json", false, "output in JSON format")
-
-	rootCmd.AddCommand(generateCmd(&jsonOutput))
-	rootCmd.AddCommand(passphraseCmd(&jsonOutput))
-	rootCmd.AddCommand(checkCmd(&jsonOutput))
-	rootCmd.AddCommand(suggestCmd(&jsonOutput))
-	rootCmd.AddCommand(rotateCmd(&jsonOutput))
-	rootCmd.AddCommand(bulkCmd(&jsonOutput))
-
-	return rootCmd
-}
-
 // captureOutput runs a cobra command with args and captures stdout.
 func captureOutput(t *testing.T, cmd *cobra.Command, args []string) string {
 	t.Helper()
@@ -62,6 +42,16 @@ func captureOutput(t *testing.T, cmd *cobra.Command, args []string) string {
 	}
 
 	return combined
+}
+
+func TestRootCmd_Version(t *testing.T) {
+	out := captureOutput(t, newRootCmd(), []string{"--version"})
+
+	for _, want := range []string{"passforge", "dev", "none", "unknown"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--version: expected %q in output: %q", want, out)
+		}
+	}
 }
 
 func TestRotateAlias_SSBD(t *testing.T) {
@@ -157,5 +147,87 @@ func TestCheckCmd_ExitCodes(t *testing.T) {
 	err = cmd.Execute()
 	if err != nil {
 		t.Errorf("expected nil error for strong password, got %v", err)
+	}
+}
+
+func TestRotateCmd_IntensityFlag(t *testing.T) {
+	base := "correcthorsebatterystaple" // 25 changeable characters
+	out := captureOutput(t, newRootCmd(), []string{"rotate", base, "-n", "4", "-i", "3"})
+
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
+	}
+	for i, line := range lines {
+		parts := strings.SplitN(line, ": ", 2)
+		if len(parts) != 2 {
+			t.Fatalf("line %d not in 'N: variant' form: %q", i, line)
+		}
+		changed := 0
+		for j, r := range []rune(parts[1]) {
+			if r != []rune(base)[j] {
+				changed++
+			}
+		}
+		if changed != 8 { // a third of 25, rounded
+			t.Errorf("line %d %q: changed %d characters, want 8", i, parts[1], changed)
+		}
+	}
+}
+
+// runExpectingError runs the CLI with args and returns the error it ends with.
+func runExpectingError(t *testing.T, args []string) error {
+	t.Helper()
+	cmd := newRootCmd()
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs(args)
+	return cmd.Execute()
+}
+
+// Every error below is neither ErrWeak nor ErrBreached, so main() maps it to exit code 3.
+func TestRotateCmd_Errors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want error
+	}{
+		{"intensity above range", []string{"rotate", "abc", "-i", "9"}, core.ErrInvalidConfig},
+		{"intensity below range", []string{"rotate", "abc", "-i", "0"}, core.ErrInvalidConfig},
+		{"count below one", []string{"rotate", "abc", "-n", "0"}, core.ErrInvalidConfig},
+		{"nothing to vary", []string{"rotate", "999"}, core.ErrInvalidConstraint},
+		{"min above max", []string{"rotate", "abc", "--min-length", "9", "--max-length", "4"}, core.ErrInvalidConstraint},
+		{"more variants than exist", []string{"rotate", "ab", "-n", "50"}, core.ErrNoVariants},
+	}
+	for _, tt := range tests {
+		err := runExpectingError(t, tt.args)
+		if !errors.Is(err, tt.want) {
+			t.Errorf("%s: want %v, got %v", tt.name, tt.want, err)
+		}
+		if errors.Is(err, core.ErrWeak) || errors.Is(err, core.ErrBreached) {
+			t.Errorf("%s: error %v would exit 1 or 2, want 3", tt.name, err)
+		}
+	}
+}
+
+func TestRotateCmd_ReadsPasswordFromStdin(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString("p@sSwor4\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old }()
+
+	out := captureOutput(t, newRootCmd(), []string{"rotate", "-", "--json", "-n", "2"})
+
+	// The trailing newline from the pipe must not become part of the password.
+	if !strings.Contains(out, `"base": "p@sSwor4"`) {
+		t.Errorf("expected trimmed base password in output: %q", out)
 	}
 }

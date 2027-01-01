@@ -4,15 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Info
 
-- **Go version**: 1.26.0 (feature/vault-password-tracking branch)
+- **Go version**: 1.26.0 (main branch)
 - **GitHub remote**: `nickpricks/ssbd` (directory name `passforge/` differs from repo name)
 - **Dependencies**: Minimal — `cobra` (CLI), `x/term` (hidden password input). No other external deps.
+- **Portfolio posture (2026-04-13):** Stays independent from AFP. Web vault UI + browser extension planned here, on top of the existing Go backbone — not merged into the AFP PWA (passwords belong in an extension sandbox, not a web app tab).
 
 ## Build & Dev Commands
 
 ```bash
 make build                # Build binary → ./passforge
-make test                 # go test -v ./...
+make test                 # go test -v ./...  (CI adds -race: go test -v -race ./...)
 make bench                # go test -bench=. -benchmem ./...
 make vet                  # go vet ./...
 make fmt                  # go fmt ./...
@@ -46,8 +47,8 @@ Go CLI tool (Cobra) with all business logic in `internal/core/`. The CLI layer (
 | `generator.go` | `Generate()` and `GeneratePassphrase()`. Uses `crypto/rand` exclusively. Fisher-Yates shuffle to guarantee all enabled character classes appear. |
 | `scorer.go` | `Score()` — entropy → base score, subtract pattern penalties (sequences, repeats, keyboard walks, dictionary, leet-speak), add length bonus, clamp [0,100]. Also contains `leetMap` and `normalizeLeet()`. |
 | `suggester.go` | `Suggest()` — examines password + ScoreResult, returns human-readable improvement tips. |
-| `rotator.go` | "Same Same But Different" engine. `Rotate()` (v1, same-length) and `RotateWithConfig()` (v2, variable-length ±3 chars). Uses mixed-radix enumeration over mutation points (case flips, leet swaps). `reverseLeet` is the inverse of `leetMap` from scorer.go. |
-| `hibp.go` | `BreachChecker` interface. `HIBPChecker` (k-anonymity via HIBP API) and `NoOpChecker` (offline/testing). |
+| `rotator.go` | "Same Same But Different" engine. `Rotate()` (v1, same-length) and `RotateWithConfig()` (v2, variable-length ±3 chars). Variants are random (`crypto/rand`), not reproducible: each changes a number of mutation points (case flips, leet swaps) set by `RotateConfig.Intensity` (1–5, CLI `--intensity`/`-i`). Mixed-radix enumeration remains only as the fallback when random draws run out on short passwords. `reverseLeet` is the inverse of `leetMap` from scorer.go. |
+| `hibp.go` | `BreachChecker` interface and `HIBPChecker` (k-anonymity via HIBP API). The `NoOpChecker` test double lives in `hibp_test.go`, so it is unavailable to non-test code. |
 | `dictionary.go` | ~200 common passwords, loaded into `map[string]struct{}` via `sync.Once`. Case-insensitive O(1) lookup. |
 | `wordlist.go` | EFF Large Wordlist (7776 words) loaded via `//go:embed` + `sync.Once`. Used only by `GeneratePassphrase()`. |
 
@@ -79,21 +80,40 @@ Six subcommands: `generate`, `passphrase`, `check`, `suggest`, `rotate` (alias: 
 
 ## Project Status
 
-v0.1.6 (Security Hardening) is complete. Current work: v0.3.0 Password Vault (design spec on `feature/vault-password-tracking`). See `docs/WORKPLAN.md` for detailed items and `README.md` roadmap table for the full version plan.
+v0.1.6 (Security Hardening) is complete. Current work: v0.3.0 Password Vault (design spec on `feature/vault-password-tracking`). See `WORKPLAN.md` for detailed items and `README.md` roadmap table for the full version plan.
+
+## CI/CD & Releases
+
+- **CI**: `.github/workflows/ci.yml` — runs `vet`, `test -race`, `build` on push/PR to `main`
+- **Release**: `.github/workflows/release.yml` — GoReleaser on a version tag push (`v[0-9]+.[0-9]+.[0-9]+*`), after `go vet` and `go test -race`; builds linux/darwin/windows × amd64/arm64
+- **GoReleaser config**: `.goreleaser.yaml` — injects version via `ldflags -X main.version/commit/date`
+- **To release**: `git tag v0.X.Y && git push origin v0.X.Y`
+- **Version**: `main.go` receives `version`/`commit`/`date` from those ldflags; `passforge --version` prints them (defaults: `dev`/`none`/`unknown`)
+- `.github/` and `.goreleaser.yaml` are untracked on main as of 2026-12-30 — CI and release do not run until they are committed. No `v*` tag exists yet.
 
 ## Test Coverage
 
-- `internal/core/`: ~87% coverage
-- `cmd/passforge/`: ~40% coverage (CLI integration tests for rotate/ssbd commands)
+- `internal/core/`: ~85% coverage (main branch, 2026-12-30)
+- `cmd/passforge/`: ~47% coverage (CLI integration tests for rotate/ssbd commands)
+- Rotate output is random: tests assert properties (count, uniqueness, length bounds, positions changed), never exact strings. Run `go test -race -count=20 ./...` when touching `rotator.go`.
+- Open rotate test gaps and findings: `WORKPLAN.md` → "Rotate: open test gaps and findings".
 
 ## Design Docs
 
 | File | Contents |
 |---|---|
-| `docs/PLAN.md` | Implementation plan + codebase audit (March 2026) — architecture, milestones, feature tiers, design decisions |
-| `docs/WORKPLAN.md` | Detailed work items and known issues |
+| `docs/plans/2026-02-24-initial-plan.md` | Implementation plan + codebase audit (March 2026) — architecture, milestones, feature tiers, design decisions |
+| `WORKPLAN.md` | Detailed work items and known issues |
+| `docs/plans/2026-11-03-ssbd-mini-cli.md` | Plan for stdlib-only Go + Rust reimplementations of v1 rotation under `mini/` (not yet started; no `mini/` dir). Pins the `leetMap` source order as a behavioural contract. |
+| `docs/arch.md`, `docs/man.md`, `docs/help.md`, `docs/help_ext.md` | Structure/setup guide, per-file walkthrough, core-library explainer, dependency reference — must be updated alongside code changes |
+| `docs/review.md` | Code review that drove v0.1.6 |
 | `docs/specs/2026-03-23-password-vault-design.md` | Password Vault v0.3.0 design spec — AES-256-GCM + Argon2id vault, history hashing, sync interface |
 
 ### Version number locations
 
-When inserting or renumbering milestones, update the roadmap tables in ALL of: `README.md`, `docs/PLAN.md` (section 10), and `CLAUDE.md`. The `docs/arch.md` Go version must also track `go.mod`.
+When inserting or renumbering milestones, update the roadmap tables in `README.md` and `docs/plans/2026-02-24-initial-plan.md` (section 10), plus the Project Status line in `CLAUDE.md`. The `docs/arch.md` Go version must also track `go.mod`. For releases, tag format is `v0.X.Y`.
+
+## Known Issues (Deferred)
+
+- **Module path mismatch**: `go.mod` declares `github.com/passforge/passforge` but repo is `github.com/nickpricks/ssbd`. `go install` won't work until fixed. Deferred to a future roadmap phase. GitHub Releases (binary downloads) work fine.
+- **No CHANGELOG.md**: Consider adding one; GoReleaser changelog currently auto-generates from commit messages.

@@ -13,13 +13,35 @@ import (
 	"golang.org/x/term"
 )
 
+// Build metadata, overridden at release time via -ldflags "-X main.<name>=<value>".
+var (
+	version = "dev"
+	commit  = "none"
+	date    = "unknown"
+)
+
 func main() {
+	if err := newRootCmd().Execute(); err != nil {
+		if errors.Is(err, core.ErrBreached) {
+			os.Exit(2)
+		} else if errors.Is(err, core.ErrWeak) {
+			os.Exit(1)
+		} else {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(3) // Operational error
+		}
+	}
+}
+
+// newRootCmd builds the full CLI command tree.
+func newRootCmd() *cobra.Command {
 	var jsonOutput bool
 
 	rootCmd := &cobra.Command{
 		Use:           "passforge",
 		Short:         "Password generator, strength checker, and suggestion engine",
 		Long:          "PassForge generates strong passwords, scores their strength, and provides actionable suggestions to improve weak ones.",
+		Version:       fmt.Sprintf("%s (commit %s, built %s)", version, commit, date),
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
@@ -33,16 +55,7 @@ func main() {
 	rootCmd.AddCommand(rotateCmd(&jsonOutput))
 	rootCmd.AddCommand(bulkCmd(&jsonOutput))
 
-	if err := rootCmd.Execute(); err != nil {
-		if errors.Is(err, core.ErrBreached) {
-			os.Exit(2)
-		} else if errors.Is(err, core.ErrWeak) {
-			os.Exit(1)
-		} else {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(3) // Operational error
-		}
-	}
+	return rootCmd
 }
 
 func getPassword(args []string) (string, error) {
@@ -263,7 +276,7 @@ func rotateCmd(jsonOutput *bool) *cobra.Command {
 		Use:     "rotate [password|-]",
 		Aliases: []string{"ssbd"},
 		Short:   "Same Same But Different — generate rotation variants of a password",
-		Long:    "Generate a sequence of password variants that cycle leet-speak substitutions, case positions, and symbol placements. Each variant looks different but stays recognizable. Built for forced password rotation policies.\n\nWith --min-length and --max-length, variants can grow or shrink by up to 3 characters via insertions, appends, prepends, or repeat-dropping.",
+		Long:    "Generate random variants of a password by flipping case and swapping leet-speak characters at randomly chosen positions. Each variant looks different but stays recognizable. Output differs on every run. Built for forced password rotation policies.\n\n--intensity sets how much each variant changes, from 1 (one character) to 5 (two thirds of the changeable characters).\n\nWith --min-length and --max-length, variants can grow or shrink by up to 3 characters via insertions, appends, prepends, or repeat-dropping.",
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := cfg.Validate(); err != nil {
@@ -295,6 +308,7 @@ func rotateCmd(jsonOutput *bool) *cobra.Command {
 	}
 
 	cmd.Flags().IntVarP(&cfg.Count, "count", "n", cfg.Count, "number of variants to generate")
+	cmd.Flags().IntVarP(&cfg.Intensity, "intensity", "i", cfg.Intensity, "how much each variant changes, 1-5: 1 = one character, 2 = a sixth, 3 = a third, 4 = half, 5 = two thirds of the changeable characters")
 	cmd.Flags().IntVar(&cfg.MinLength, "min-length", 0, "minimum variant length (default: same as input)")
 	cmd.Flags().IntVar(&cfg.MaxLength, "max-length", 0, "maximum variant length (default: same as input)")
 	cmd.Flags().BoolVar(&cfg.StrictLength, "strict-length", false, "force all variants to match input length exactly")

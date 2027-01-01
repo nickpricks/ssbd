@@ -3,7 +3,7 @@
 How the core library works, explained simply.
 
 > **Same Same But Different** — PassForge's signature rotation engine. One strong base, many unique variants.
-> `p@sSwor4 → P@sswor4 → pAs$wor4 → p@ssWor4 → pa$Swor4`
+> `p@sSwor4 → P@sSwor4 → p@sSw0r4 → pasSwor4 → p@$Swor4`
 
 ---
 
@@ -28,8 +28,8 @@ User Input → CLI (cobra) → Core Library → Output (text/JSON)
 
 1. Build a character set from enabled classes (uppercase, lowercase, digits, symbols)
 2. Remove any excluded characters
-3. For each position in the password, pick a random character from the charset using `crypto/rand`
-4. After generation, verify at least one character from each enabled class is present — if not, replace a random position with one from the missing class
+3. Reserve one distinct random position per enabled class and place a random character of that class there — this guarantees every class appears
+4. Fill the remaining positions with random characters from the full charset using `crypto/rand`
 5. Return the password string
 
 **Passphrase generation** picks N random words from the EFF wordlist (7776 words), optionally capitalizes them and appends a random digit.
@@ -40,7 +40,7 @@ User Input → CLI (cobra) → Core Library → Output (text/JSON)
 
 Scoring happens in stages, starting from an entropy-based base score and applying penalties/bonuses:
 
-1. **Calculate entropy** — `length * log2(pool_size)` where pool size is determined by which character classes are present (26 lower + 26 upper + 10 digits + 32 symbols)
+1. **Calculate entropy** — `length * log2(pool_size)` where pool size is determined by which character classes are present (26 lower + 26 upper + 10 digits + 31 symbols)
 2. **Convert entropy to base score** — multiply by 0.78, cap at 100
 3. **Apply penalties:**
    - Sequential characters (abc, 321) → -8 or -15 points
@@ -92,7 +92,7 @@ Uses the Have I Been Pwned Pwned Passwords API with k-anonymity:
 4. Check if our full hash suffix appears in the response
 5. The full password (or full hash) **never leaves the machine**
 
-This is optional — enabled via `--breach` flag. Fails gracefully if the API is unreachable. Uses an `io.LimitReader` (1 MiB) to prevent memory-exhaustion attacks from malicious or oversized responses.
+This is optional — enabled via `--breach` flag. If the API is unreachable the command exits with code 3; pass `--breach-warn-only` to continue with a warning instead. Uses an `io.LimitReader` (1 MiB) to prevent memory-exhaustion attacks from malicious or oversized responses.
 
 ---
 
@@ -114,18 +114,22 @@ Generates unique password variants for forced rotation policies. You keep one st
 1. **Find mutation points** — scan the base password for positions that can be varied:
    - Letters can be case-flipped (`a` ↔ `A`)
    - Letters can be leet-substituted (`a` → `@`, `s` → `$`)
-   - Leet characters can be reversed (`@` → `a`, `$` → `s`)
-2. **Mixed-radix enumeration** — each cycle number maps to a unique combination of mutations. The cycle is treated as a mixed-radix number where each digit selects which form to use at each position.
+   - Leet characters can be reversed (`@` → `a`, `$` → `s`). This includes digits: `1` → `i`, `4` → `a`
+   - A character with no alternate is skipped and never changes: plain symbols, digits with no leet meaning, and letters with no case pair (`ß`, Devanagari, CJK). A password made only of these cannot be rotated at the same length
+2. **Random selection** — each variant changes a number of randomly chosen mutation points (via `crypto/rand`), each to a random alternate. `--intensity`/`-i` sets how many: 1 = one character (default), 2 = a sixth, 3 = a third, 4 = half, 5 = two thirds of the mutable positions. Output differs on every run.
 3. **Deduplication** — a `seen` map ensures no variant matches the base or any previous variant.
-4. **Safety cap** — if the password has few mutation points, generation stops when the variant space is exhausted.
+4. **Enumeration fallback** — if random draws cannot reach the requested count (short passwords), the rest are filled by mixed-radix enumeration of every combination; these may change a different number of characters. Generation stops when the variant space is exhausted.
 
 ```
-passforge rotate "p@sSwor4" --count 5
-1: P@sswor4
-2: pAs$wor4
-3: p@ssWor4
-4: pa$Swor4
-5: P@sSWor4
+passforge rotate "Tr0ub4dor&3xyz" --count 3          # sample output, random
+1: Troub4dor&3xyz
+2: Tr0Ub4dor&3xyz
+3: Tr0ub4dor&3xYz
+
+passforge rotate "Tr0ub4dor&3xyz" --count 3 -i 3
+1: +r0ub4doR&3xY2
+2: TrOUbAdor&Exyz
+3: tr0ubADor&3xyZ
 ```
 
 ### Length mutations (v2 — variable length)
@@ -136,17 +140,18 @@ When `--min-length` and/or `--max-length` are provided, variants can grow or shr
    - **Insert positions** — up to 8 evenly-spaced gaps where a random char can be inserted (pool chosen contextually from neighbors)
    - **Append/prepend** — always available, using digits and symbols
    - **Drop-repeat** — consecutive repeated characters (`aa`, `ss`) where one can be removed
-2. **Two-phase pipeline** — each variant is built by first applying a substitution mutation cycle, then applying one or more length mutations (insert, append, prepend, or drop)
+2. **Two-phase pipeline** — each variant starts from a random substitution variant (same rule and `--intensity` as above), then gets zero or more length mutations (insert, append, prepend, or drop)
 3. **Bounds enforcement** — every variant's length is checked against `[min-length, max-length]`. The delta from base is clamped to ±3 characters.
-4. **`--strict-length`** — forces all variants to match the base length exactly (v1 behavior)
+4. **`--strict-length`** — forces all variants to match the base length exactly (v1 behavior). Bounds that both equal the base length do the same
+5. **No enumeration fallback here** — unlike the same-length path, this one only draws at random. On a short password whose bounds allow shrinking but not growing it can report fewer variants than exist; it fails with an error (exit 3)
 
 ```
-passforge rotate "p@sSwor4" --count 5 --min-length 8 --max-length 11
-1: P@sSwor4
-2: P@sSwor4:
-3: !P@sSwor4?
-4: ^uP@sSwor4:
-5: !P@sSwor4
+passforge rotate "p@sSwor4" --count 5 --min-length 8 --max-length 11   # sample output, random
+1: p@sswor4
+2: P@sSwor4}
+3: 6p@5Swor4,
+4: %mpAsSwor4{
+5: pAsSwor4
 ```
 
 ---
@@ -166,6 +171,6 @@ Thin wrapper that maps cobra subcommands to core library calls:
 
 Security feature: Passwords can be passed via stdin (e.g. `echo "pass" | passforge check`) or interactively typed into a hidden prompt inside the terminal, ensuring they don't leak to `ps`/`top` outputs or `.bash_history`.
 
-Exit codes: `0` = strong, `1` = weak (score < 40), `2` = breached, `3` = operational/input error.
+Exit codes: `0` = acceptable (score ≥ 40), `1` = weak (score < 40), `2` = breached, `3` = operational/input error.
 
 All commands support `--json` for machine-readable output.

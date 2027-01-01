@@ -4,7 +4,7 @@
 
 > **Same Same But Different** — PassForge's signature rotation engine. One strong base password, many unique variants. Leet-speak cycling, case flips, symbol shifts — each variant passes "must differ" checks while keeping the same muscle memory.
 > ```
-> p@sSwor4  →  P@sswor4  →  pAs$wor4  →  p@ssWor4  →  pa$Swor4
+> p@sSwor4  →  P@sSwor4  →  p@sSw0r4  →  pasSwor4  →  p@$Swor4
 > ```
 
 ---
@@ -27,19 +27,20 @@ PassForge combines four capabilities in one tool:
 ```bash
 passforge generate --length 20              # Random 20-char password
 passforge passphrase --words 4              # 4-word passphrase
-passforge check "MyP@ssw0rd"               # Score: 42/100 — Fair
+passforge check "MyP@ssw0rd"               # Score: 51/100 — Fair
 passforge check --breach "password123"     # Check against HIBP
 passforge suggest "hello123"               # Improvement suggestions
 passforge rotate "p@sSwor4" --count 5      # 5 rotation variants
 passforge ssbd "p@sSwor4" --count 5        # ^ alias for rotate
 passforge rotate "p@sSwor4" -n 5 --min-length 8 --max-length 11  # variable-length variants
+passforge rotate "p@sSwor4" -n 5 -i 3      # change a third of the characters per variant
 passforge bulk --count 10 --length 16      # 10 passwords at once
 passforge generate --json                  # JSON output
 ```
 
 > For setup, build, and run instructions see **[arch.md](docs/arch.md#setup)**.
 > Quick dev: `make build`, `make test`, `make bench`, `make all` — see `make help` for all targets.
-> Or run any command above directly: `make run ARGS="generate --length 20"`
+> Or run any command above without building: `make generate ARGS="--length 20"` (one target per subcommand)
 
 ## Features
 
@@ -47,16 +48,16 @@ passforge generate --json                  # JSON output
 
 | Feature | Description |
 |---|---|
-| Random generation | Configurable length (8-128), character classes, exclusion lists |
+| Random generation | Configurable length (default 16, minimum = number of enabled classes), character classes, exclusion lists |
 | Passphrase mode | `correct-horse-battery-staple` style via EFF wordlist |
 | Strength scoring | 0-100 score: entropy + pattern detection + dictionary + leet-speak normalization |
 | Breach check | Optional k-anonymity check against Have I Been Pwned (only sends first 5 chars of SHA-1) |
 | Suggestion engine | Ranked suggestions to improve weak passwords |
 | Rotation variants | **Same Same But Different** — generate password variants for forced rotation cycles |
-| Bulk generation | Generate N passwords at once, output as plain text, JSON, or TSV |
-| Scriptable | Exit codes: 0 = strong, 1 = weak, 2 = breached |
+| Bulk generation | Generate N passwords at once, output as plain text or JSON |
+| Scriptable | Exit codes: 0 = acceptable (score ≥ 40), 1 = weak, 2 = breached, 3 = operational error |
 
-### Web (M2 — Fiber)
+### Web (M3 — Fiber) — planned
 
 | Feature | Description |
 |---|---|
@@ -65,7 +66,7 @@ passforge generate --json                  # JSON output
 | Strength meter | Animated color bar with real-time scoring |
 | Single binary | Static assets embedded via `//go:embed` |
 
-### Desktop (M3 — Fyne)
+### Desktop (M4 — Fyne) — planned
 
 | Feature | Description |
 |---|---|
@@ -79,25 +80,26 @@ The scoring engine combines:
 
 1. **Shannon entropy** — bit entropy based on character pool and length
 2. **Pattern penalty** — keyboard walks (`qwerty`), repeats (`aaa`), sequences (`123`, `abc`)
-3. **Dictionary penalty** — checks against ~100k common passwords
+3. **Dictionary penalty** — checks against ~200 common passwords (expansion to ~100k is planned for v0.2.0)
 4. **Leet-speak normalization** — `p@$$w0rd` is still `password`
-5. **Length bonus** — exponential reward for length > 12
+5. **Length bonus** — +2 per character beyond 12, capped at +15
 6. **Breach flag** — HIBP hit caps score at 10, regardless of other factors
 
 ## Same Same But Different
 
 Every office has *that policy*: change your password every week. So you end up with `January2024!`, `February2024!`, `March2024!` — predictable, scripted, defeated by anyone who sees one of them.
 
-PassForge's **rotation variant engine** takes a different approach. You pick one strong base password and PassForge generates a sequence of variants that cycle leet-speak substitutions, case positions, and symbol placements through the password:
+PassForge's **rotation variant engine** takes a different approach. You pick one strong base password and PassForge generates variants by flipping case and swapping leet-speak characters at randomly chosen positions:
 
 ```
-p@sSwor4  →  P@sswor4  →  pAs$wor4  →  p@ssWor4  →  pa$Swor4
+p@sSwor4  →  P@sSwor4  →  p@sSw0r4  →  pasSwor4  →  p@$Swor4
 ```
 
 Each variant:
 - Looks different from the last (passes "must differ from previous password" checks)
-- Scores well individually (variants below a strength threshold are rejected)
+- Is not yet strength-filtered — a variant can score lower than the base (e.g. `@` → `a`). The `--min-score` gate is planned for v0.2.0
 - Stays recognizable to you (same base structure, same muscle memory)
+- Is random — running the command again gives different variants, so save the one you use
 
 ```bash
 passforge rotate "p@sSwor4" --count 5     # Next 5 variants
@@ -105,6 +107,8 @@ passforge rotate "p@sSwor4" --count 12    # A full quarter of weekly rotations
 ```
 
 Built for the real world: standalone office machines, legacy systems with forced rotation, air-gapped environments. Secure, lazy, smart.
+
+**Intensity** — variants are random. `--intensity` / `-i` (1–5) sets how much each one changes: 1 = one character (default), 2 = a sixth, 3 = a third, 4 = half, 5 = two thirds of the changeable characters.
 
 **Variable-length variants** — with `--min-length` / `--max-length`, variants can grow or shrink by 1–3 characters via insertions, appends, prepends, or repeat-dropping. Use `--strict-length` to lock all variants to the base length.
 
@@ -130,8 +134,10 @@ passforge rotate "p@sSwor4" --count 5 --strict-length
 | [arch.md](docs/arch.md) | Full directory structure, file map, setup/build/run instructions, architecture diagram |
 | [help.md](docs/help.md) | How the internals work — generation, scoring, suggestions, breach checking |
 | [help_ext.md](docs/help_ext.md) | External package reference — cobra, pflag, and notable stdlib usage |
-| [man.md](docs/man.md) | Detailed line-by-line source code documentation |
-| [PLAN.md](docs/PLAN.md) | Implementation plan, platform strategy, milestones, risk register |
+| [man.md](docs/man.md) | Symbol-by-symbol source reference |
+| [Initial plan](docs/plans/2026-02-24-initial-plan.md) | Implementation plan, platform strategy, milestones, risk register |
+| [review.md](docs/review.md) | Code review findings that drove v0.1.6 |
+| [Vault design spec](docs/specs/2026-03-23-password-vault-design.md) | Password Vault (v0.3.0) design — draft |
 
 ## 🔮 Roadmap
 
@@ -140,7 +146,7 @@ passforge rotate "p@sSwor4" --count 5 --strict-length
 | **v0.1.0** | Core + CLI | 🟢 Done | Password & passphrase generation, strength scoring (entropy, patterns, dictionary, leet-speak), suggestion engine, HIBP breach check, JSON output, bulk generation, scriptable exit codes | — |
 | **v0.1.5** | Same Same But Different | 🟢 Done | Rotation variant engine (`passforge rotate` / `ssbd`), variable-length variants (`--min-length`/`--max-length`/`--strict-length`) | — |
 | **v0.1.6** | Security Hardening | 🟢 Done | Stdin/prompt password input (no process-table exposure), HIBP hard-fail on `--breach` errors, `io.LimitReader` on HIBP response, keyboard walk penalty fix, `ScoreResult.MarkBreached()` method, rune-based entropy scoring, distinct exit codes, typed errors in rotator, config `Validate()` methods | ~1 week |
-| **v0.2.0** | CLI Polish | ⚪ Planned | Password improvement command (`passforge improve`), scoring gate (`--min-score` on rotate), CI pipeline (fmt, vet, staticcheck, test matrix), GoReleaser, Homebrew tap, shell completions, expanded dictionary (~100k SecLists) | ~1 week |
+| **v0.2.0** | CLI Polish | ⚪ Planned | Password improvement command (`passforge improve`), scoring gate (`--min-score` on rotate), CI pipeline (fmt, vet, staticcheck, test matrix), GoReleaser, Homebrew tap, shell completions, expanded dictionary (~100k SecLists). The `--version` flag is done. CI workflow (vet, test -race, build) and GoReleaser config are written but have not run yet | ~1 week |
 | **v0.3.0** | Password Vault | ⚪ Planned | Encrypted JSON vault (~/.passforge/vault.json.enc), AES-256-GCM + Argon2id key derivation, password history (hash-only), reuse detection, sync interface (Git default) | — |
 | **v0.4.0** | Web (Fiber) | ⚪ Planned | Fiber v3 server, JSON API (`/api/generate`, `/api/check`, `/api/suggest`), static SPA frontend (HTML + JS/htmx), real-time strength meter, embedded assets via `//go:embed`, Docker image | ~2 weeks |
 | **v0.5.0** | Desktop (Fyne) | ⚪ Planned | Fyne GUI app, Generate / Check / Suggest tabs, clipboard copy with auto-clear timer, cross-platform packaging (.app, .exe, .tar.gz) | ~2 weeks |
@@ -158,7 +164,7 @@ passforge rotate "p@sSwor4" --count 5 --strict-length
 | ⚪ | Planned |
 | 🔮 | Future / experimental |
 
-> For the full implementation plan, architecture decisions, and risk register, see [PLAN.md](docs/PLAN.md).
+> For the full implementation plan, architecture decisions, and risk register, see [Initial plan](docs/plans/2026-02-24-initial-plan.md).
 
 ## License
 
@@ -166,4 +172,4 @@ MIT — because good security tools should be free and auditable.
 
 ## Contributing
 
-Contributions welcome. See [PLAN.md](docs/PLAN.md) for the roadmap and architecture. Bring your own entropy.
+Contributions welcome. See [Initial plan](docs/plans/2026-02-24-initial-plan.md) for the roadmap and architecture. Bring your own entropy.

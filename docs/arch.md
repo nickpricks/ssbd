@@ -148,7 +148,7 @@ Helper functions: `calculateEntropy()`, `characterPoolSize()`, `entropyToBaseSco
 
 #### `internal/core/improve.go`
 
-`Improve(password, cfg)` — returns a stronger password built from the given one. Adds the missing character classes, then appends random characters (at most `ImproveMaxAdded`, 12) until the score reaches `ImproveConfig.MinScore`. Above intensity 1 it first applies the rotator's random case and leet swaps. Returns `ErrTargetUnreached` with the best attempt when the target is out of reach.
+`Improve(password, cfg)` — returns a stronger password built from the given one. Adds the missing character classes, then appends random characters: always `ImproveConfig.MinAdded` (12 by default), and more, up to `ImproveMaxAdded` (12), until the score reaches `ImproveConfig.MinScore`. Above intensity 1 it first applies the rotator's random case and leet swaps. Returns `ErrTargetUnreached` with the best attempt when the target is out of reach.
 
 #### `internal/core/suggester.go`
 

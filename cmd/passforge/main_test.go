@@ -286,7 +286,7 @@ func TestImproveCmd(t *testing.T) {
 
 func TestImproveCmd_JSON(t *testing.T) {
 	out := captureOutput(t, newRootCmd(), []string{"improve", "summer2024", "--json"})
-	for _, key := range []string{`"password"`, `"score_before"`, `"score_after"`, `"label"`} {
+	for _, key := range []string{`"password"`, `"score_before"`, `"score_after"`, `"label"`, `"random_added"`} {
 		if !strings.Contains(out, key) {
 			t.Errorf("JSON output missing %s: %q", key, out)
 		}
@@ -301,7 +301,8 @@ func TestImproveCmd_Errors(t *testing.T) {
 	}{
 		{"intensity above range", []string{"improve", "abc", "-i", "9"}, core.ErrInvalidConfig},
 		{"min score above range", []string{"improve", "abc", "--min-score", "101"}, core.ErrInvalidConfig},
-		{"target out of reach", []string{"improve", "abc", "--min-score", "100"}, core.ErrTargetUnreached},
+		{"target out of reach", []string{"improve", "abc", "--min-score", "100", "--min-added", "0"}, core.ErrTargetUnreached},
+		{"min added above range", []string{"improve", "abc", "--min-added", "99"}, core.ErrInvalidConfig},
 	}
 	for _, tt := range tests {
 		err := runExpectingError(t, tt.args)
@@ -311,5 +312,20 @@ func TestImproveCmd_Errors(t *testing.T) {
 		if errors.Is(err, core.ErrWeak) || errors.Is(err, core.ErrBreached) {
 			t.Errorf("%s: error %v would exit 1 or 2, want 3", tt.name, err)
 		}
+	}
+}
+
+func TestImproveCmd_WarnsBelowRecommendedMinAdded(t *testing.T) {
+	const warning = "below the recommended"
+
+	if out := captureOutput(t, newRootCmd(), []string{"improve", "summer2024"}); strings.Contains(out, warning) {
+		t.Errorf("default run should not warn: %q", out)
+	}
+	out := captureOutput(t, newRootCmd(), []string{"improve", "summer2024", "--min-added", "2"})
+	if !strings.Contains(out, warning) {
+		t.Errorf("--min-added 2 should warn: %q", out)
+	}
+	if !strings.Contains(out, "Improved: ") {
+		t.Errorf("--min-added 2 should still print the result: %q", out)
 	}
 }

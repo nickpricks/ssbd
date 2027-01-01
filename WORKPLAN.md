@@ -119,7 +119,7 @@ After parsing, validate a minimum word count (~7000) to catch silent data loss f
 
 The following are deferred to **M1.x / v0.2.0 (CLI Polish)**:
 
-- `improve.go` — password improvement engine (`passforge improve`) — done 2027-01-01; does not yet break patterns (sequences, repeats, keyboard walks), it outgrows them by adding characters
+- `improve.go` — password improvement engine (`passforge improve`) — done 2027-01-01; does not yet break patterns (sequences, repeats, keyboard walks), it outgrows them by adding characters. `Score()` still rates a common password inside a longer string as strong (`Password4<u-E^9` scored 82), which is why `improve` always appends 12 random characters by default; a substring dictionary check in the scorer is open
 - Scoring gate — `--min-score` flag on `rotate` — done 2027-01-01
 - CI pipeline (fmt, vet, staticcheck, test matrix)
 - GoReleaser + Homebrew tap

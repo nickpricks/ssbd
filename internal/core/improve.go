@@ -5,14 +5,20 @@ import (
 	"unicode"
 )
 
+// improveClassCount is how many character classes addMissingClasses checks,
+// and so the most characters it can append.
+const improveClassCount = 4
+
 // improveGrowPool is what Improve appends from once every class is present.
 const improveGrowPool = lowercaseChars + uppercaseChars + digitChars + symbolChars
 
 // Improve returns a stronger password built from the given one. It adds the
-// character classes that are missing, then appends random characters, at most
-// ImproveMaxAdded in total, until the score reaches cfg.MinScore. Above the
-// lowest intensity it first swaps case and leet-speak forms at random
-// positions, as Rotate does. Output differs between calls. A password already at the target is returned unchanged. If
+// character classes that are missing, then appends random characters: always
+// cfg.MinAdded of them, and more, up to ImproveMaxAdded, until the score
+// reaches cfg.MinScore. The score rates length and variety, not how guessable
+// the original is, so MinAdded is what makes the result hard to derive from
+// it. Above the lowest intensity Improve first swaps case and leet-speak forms
+// at random positions, as Rotate does. Output differs between calls. A password already at the target is returned unchanged. If
 // the target is out of reach, the best attempt is returned with ErrTargetUnreached.
 func Improve(password string, cfg ImproveConfig) (ImproveResult, error) {
 	if len(password) == 0 {
@@ -31,7 +37,6 @@ func Improve(password string, cfg ImproveConfig) (ImproveResult, error) {
 	}
 
 	runes := []rune(password)
-	maxLen := len(runes) + ImproveMaxAdded
 
 	if cfg.Intensity > MinRotateIntensity {
 		if mutations := findMutations(runes); len(mutations) > 0 {
@@ -49,14 +54,17 @@ func Improve(password string, cfg ImproveConfig) (ImproveResult, error) {
 	}
 
 	after := Score(string(runes))
-	for after.Score < cfg.MinScore && len(runes) < maxLen {
+	added := 0
+	for added < cfg.MinAdded || (after.Score < cfg.MinScore && added < ImproveMaxAdded) {
 		if runes, err = appendRandom(runes, improveGrowPool); err != nil {
 			return ImproveResult{}, err
 		}
+		added++
 		after = Score(string(runes))
 	}
 
 	result.Password = string(runes)
+	result.RandomAdded = added
 	result.ScoreAfter = after.Score
 	result.Label = after.Label
 	if after.Score < cfg.MinScore {

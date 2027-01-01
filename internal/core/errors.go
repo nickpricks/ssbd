@@ -29,6 +29,7 @@ const (
 	MsgRotateMinScoreInvalid   = "%w: rotate min score must be between %d and %d"
 	MsgImproveIntensityInvalid = "%w: improve intensity must be between %d and %d"
 	MsgImproveMinScoreInvalid  = "%w: improve min score must be between %d and %d"
+	MsgImproveMinAddedInvalid  = "%w: improve min added must be between 0 and %d"
 
 	// Generator
 	MsgErrPasswordLength1  = "password length must be at least 1"
@@ -65,6 +66,7 @@ const (
 
 	// Improve
 	MsgErrTargetUnreached = "%w: reached %d, target %d (raise --intensity or lower --min-score)"
+	MsgWarnLowMinAdded    = "Warning: --min-added %d is below the recommended %d. If the original password can be guessed, so can most of this one.\n"
 
 	// CLI
 	MsgErrReadingStdin       = "reading stdin: %w"

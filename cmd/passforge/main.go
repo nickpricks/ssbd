@@ -324,7 +324,7 @@ func improveCmd(jsonOutput *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "improve [password|-]",
 		Short: "Turn a weak password into a stronger one that still resembles it",
-		Long:  "Build a stronger password from the one you give. Missing character classes are added and random characters are appended, at most 12, until the score reaches --min-score. Output differs on every run.\n\n--intensity sets how much of the original changes: at 1 only letter case, so the result starts with the password you know; from 2 to 5, case and leet-speak swaps across a sixth, a third, half or two thirds of the changeable characters.",
+		Long:  "Build a stronger password from the one you give. Missing character classes are added, then random characters are appended: always --min-added of them (12 by default), and more if the score is still below --min-score. Output differs on every run.\n\nThe score rates length and variety, not how guessable your original password is. The appended random characters are what protect the result, so a lower --min-added is allowed but prints a warning.\n\n--intensity sets how much of the original changes: at 1 only letter case, so the result starts with the password you know; from 2 to 5, case and leet-speak swaps across a sixth, a third, half or two thirds of the changeable characters.",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := cfg.Validate(); err != nil {
@@ -339,6 +339,9 @@ func improveCmd(jsonOutput *bool) *cobra.Command {
 			result, err := core.Improve(password, cfg)
 			if err != nil {
 				return err
+			}
+			if cfg.MinAdded < core.ImproveRecommendedAdded && result.Password != password {
+				fmt.Fprintf(cmd.ErrOrStderr(), core.MsgWarnLowMinAdded, cfg.MinAdded, core.ImproveRecommendedAdded)
 			}
 
 			if *jsonOutput {
@@ -357,6 +360,7 @@ func improveCmd(jsonOutput *bool) *cobra.Command {
 
 	cmd.Flags().IntVarP(&cfg.Intensity, "intensity", "i", cfg.Intensity, "how much of the original changes, 1-5: 1 = letter case only, 5 = two thirds of the changeable characters")
 	cmd.Flags().IntVar(&cfg.MinScore, "min-score", cfg.MinScore, "score the improved password must reach, 0-100")
+	cmd.Flags().IntVar(&cfg.MinAdded, "min-added", cfg.MinAdded, "random characters always appended, 0-12; fewer than 12 is allowed but not recommended")
 
 	return cmd
 }

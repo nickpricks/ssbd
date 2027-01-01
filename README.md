@@ -53,7 +53,7 @@ passforge generate --json                  # JSON output
 | Strength scoring | 0-100 score: entropy + pattern detection + dictionary + leet-speak normalization |
 | Breach check | Optional k-anonymity check against Have I Been Pwned (only sends first 5 chars of SHA-1) |
 | Suggestion engine | Ranked suggestions to improve weak passwords |
-| Improvement | `passforge improve` builds a stronger password from a weak one: adds missing character classes and appends random characters until it scores Strong (`--min-score`, default 60); `--intensity` 1–5 sets how much of the original changes |
+| Improvement | `passforge improve` builds a stronger password from a weak one: adds missing character classes and appends random characters, always 12 (`--min-added`) and more if it still scores below Strong (`--min-score`, default 60); `--intensity` 1–5 sets how much of the original changes. The score rates length and variety, not how guessable your original is, so a lower `--min-added` is allowed but prints a warning |
 | Rotation variants | **Same Same But Different** — generate password variants for forced rotation cycles |
 | Bulk generation | Generate N passwords at once, output as plain text or JSON |
 | Scriptable | Exit codes: 0 = acceptable (score ≥ 40), 1 = weak, 2 = breached, 3 = operational error |

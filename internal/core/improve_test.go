@@ -31,8 +31,8 @@ func TestImprove_ReachesTarget(t *testing.T) {
 				if got.ScoreBefore != Score(base).Score {
 					t.Errorf("%q: ScoreBefore %d, want %d", base, got.ScoreBefore, Score(base).Score)
 				}
-				if grown := len([]rune(got.Password)) - len([]rune(base)); grown < 0 || grown > ImproveMaxAdded {
-					t.Errorf("%q level %d: %q grew by %d, want 0..%d", base, level, got.Password, grown, ImproveMaxAdded)
+				if grown := len([]rune(got.Password)) - len([]rune(base)); grown < cfg.MinAdded || grown > ImproveMaxAdded+improveClassCount {
+					t.Errorf("%q level %d: %q grew by %d, want %d..%d", base, level, got.Password, grown, cfg.MinAdded, ImproveMaxAdded+improveClassCount)
 				}
 			}
 		}
@@ -116,6 +116,7 @@ func TestImprove_IsRandom(t *testing.T) {
 func TestImprove_TargetOutOfReach(t *testing.T) {
 	cfg := DefaultImproveConfig()
 	cfg.MinScore = ScoreMax
+	cfg.MinAdded = 0
 	got, err := Improve("abc", cfg)
 	if !errors.Is(err, ErrTargetUnreached) {
 		t.Fatalf("want ErrTargetUnreached, got %v", err)
@@ -137,6 +138,8 @@ func TestImproveConfig_Validate(t *testing.T) {
 		{Intensity: MaxRotateIntensity + 1, MinScore: StrongThreshold},
 		{Intensity: DefaultRotateIntensity, MinScore: ScoreMin - 1},
 		{Intensity: DefaultRotateIntensity, MinScore: ScoreMax + 1},
+		{Intensity: DefaultRotateIntensity, MinScore: StrongThreshold, MinAdded: -1},
+		{Intensity: DefaultRotateIntensity, MinScore: StrongThreshold, MinAdded: ImproveMaxAdded + 1},
 	}
 	for _, cfg := range bad {
 		if err := cfg.Validate(); !errors.Is(err, ErrInvalidConfig) {
@@ -167,5 +170,41 @@ func TestAddMissingClasses(t *testing.T) {
 		if !upper || !lower || !digit || !symbol {
 			t.Errorf("%q -> %q: upper=%v lower=%v digit=%v symbol=%v, want all", base, string(got), upper, lower, digit, symbol)
 		}
+	}
+}
+
+// A guessable base plus two random characters can score Strong, so the score
+// alone must not decide how little randomness is added.
+func TestImprove_AddsRecommendedRandomCharactersByDefault(t *testing.T) {
+	cfg := DefaultImproveConfig()
+	if cfg.MinAdded != ImproveRecommendedAdded {
+		t.Fatalf("default MinAdded is %d, want %d", cfg.MinAdded, ImproveRecommendedAdded)
+	}
+	for _, base := range improveBases {
+		got, err := Improve(base, cfg)
+		if err != nil {
+			t.Fatalf("%q: unexpected error: %v", base, err)
+		}
+		if got.RandomAdded < ImproveRecommendedAdded {
+			t.Errorf("%q -> %q: %d random characters added, want at least %d", base, got.Password, got.RandomAdded, ImproveRecommendedAdded)
+		}
+		if grown := len([]rune(got.Password)) - len([]rune(base)); grown < got.RandomAdded {
+			t.Errorf("%q -> %q: grew by %d but reports %d random characters", base, got.Password, grown, got.RandomAdded)
+		}
+	}
+}
+
+func TestImprove_FewerRandomCharactersWhenAsked(t *testing.T) {
+	cfg := DefaultImproveConfig()
+	cfg.MinAdded = 0
+	got, err := Improve("summer2024", cfg)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.RandomAdded >= ImproveRecommendedAdded {
+		t.Errorf("%q: %d random characters added with MinAdded 0, want fewer than %d", got.Password, got.RandomAdded, ImproveRecommendedAdded)
+	}
+	if got.ScoreAfter < cfg.MinScore {
+		t.Errorf("%q scores %d, below target %d", got.Password, got.ScoreAfter, cfg.MinScore)
 	}
 }

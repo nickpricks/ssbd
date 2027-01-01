@@ -320,7 +320,7 @@ The source comment says "~200"; the slice holds 195. Expanding it from SecLists 
 
 ### `Improve(password, cfg)`
 
-Returns an `ImproveResult` (`Password`, `ScoreBefore`, `ScoreAfter`, `Label`). Output is random.
+Returns an `ImproveResult` (`Password`, `ScoreBefore`, `ScoreAfter`, `Label`, `RandomAdded`). Output is random.
 
 1. Score the password. At or above `cfg.MinScore`, return it unchanged.
 2. Above intensity 1, apply `randomVariant` over `findMutations`, with `changesForIntensity`
@@ -328,16 +328,22 @@ Returns an `ImproveResult` (`Password`, `ScoreBefore`, `ScoreAfter`, `Label`). O
 3. `addMissingClasses`: make sure there is an uppercase letter, a lowercase letter, a digit and
    a symbol. A missing case is fixed by flipping an existing letter only when a second letter of
    the other case stays behind; otherwise a letter is appended. Digits and symbols are appended.
-4. Append one random character at a time and rescore, until the target is met or
-   `ImproveMaxAdded` (12) characters have been added.
+4. Append one random character at a time and rescore. Always append `cfg.MinAdded`; keep going
+   past that, up to `ImproveMaxAdded` (12), while the score is below the target.
 5. Below the target, return the best attempt with `ErrTargetUnreached`.
 
 At intensity 1 the original characters change only in case, so the result starts with the
 password the user typed. `Improve` does not remove sequences, repeats or keyboard walks; it
 adds enough characters to outweigh their penalty.
 
-`ImproveConfig.Validate()` rejects an intensity outside 1–5 and a min score outside 0–100.
-`DefaultImproveConfig()` returns `Intensity: 1, MinScore: 60`.
+**Why `MinAdded` exists.** `Score()` rates length and character variety. It does not notice a
+guessable password inside a longer one, so `summer2024` plus two random characters scores
+Strong while adding about 11 bits. The appended random characters are the only part an attacker
+cannot derive from the original, so 12 are added by default (`ImproveRecommendedAdded`, about
+78 bits). A lower `MinAdded` is allowed; the CLI then prints `MsgWarnLowMinAdded` on stderr.
+
+`ImproveConfig.Validate()` rejects an intensity outside 1–5, a min score outside 0–100 and a
+min added outside 0–12. `DefaultImproveConfig()` returns `Intensity: 1, MinScore: 60, MinAdded: 12`.
 
 ## `internal/core/suggester.go`
 
@@ -627,7 +633,7 @@ Each command function takes `*bool` for the JSON flag; there is no global mutabl
 | `check [password\|-]` | `Score`, optionally `HIBPChecker.IsBreached` | `--breach`, `--breach-warn-only` | the full `ScoreResult` |
 | `suggest [password\|-]` | `Score` | none | `score`, `label`, `suggestions` |
 | `rotate [password\|-]` (alias `ssbd`) | `RotateWithConfig` | `--count/-n`, `--intensity/-i`, `--min-length`, `--max-length`, `--strict-length`, `--min-score` | `base`, `variants` |
-| `improve [password\|-]` | `Improve` | `--intensity/-i`, `--min-score` | `password`, `score_before`, `score_after`, `label` |
+| `improve [password\|-]` | `Improve` | `--intensity/-i`, `--min-score`, `--min-added` | `password`, `score_before`, `score_after`, `label`, `random_added` |
 | `bulk` | `Generate` × N | `--count/-n` plus every `generate` flag | `passwords` |
 
 Per-command notes:
@@ -891,7 +897,7 @@ None of these is fixed. All are listed in `WORKPLAN.md`.
 | `rotator.go` | `rotator_test.go` | 46 | same-length, length bounds, intensity, min score, randomness, non-Latin input, helpers |
 | `scorer.go` | `scorer_test.go` | 11 | empty, common, leet, sequences, repeats, walks, bonus, labels |
 | `suggester.go` | `suggester_test.go` | 5 | short, missing classes, common, strong |
-| `improve.go` | `improve_test.go` | 9 | target reached at every intensity, missing classes, base kept at intensity 1, already strong, randomness, target out of reach, validation |
+| `improve.go` | `improve_test.go` | 11 | target reached at every intensity, missing classes, base kept at intensity 1, already strong, randomness, minimum random characters, target out of reach, validation |
 | `wordlist.go` | `wordlist_test.go` | 2 | load, repeat load |
 | `hibp.go` | `hibp_test.go` | 0 | holds only the `NoOpChecker` double |
 | `main.go` | `main_test.go` | 8 | `ssbd` alias, JSON, rotate flags, rotate errors, stdin, `check` exit codes |

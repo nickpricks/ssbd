@@ -24,8 +24,11 @@ const (
 	// variant before falling back to exhaustive enumeration.
 	RotateRandomAttempts = 8
 
-	// ImproveMaxAdded is the most characters Improve adds to a password.
+	// ImproveMaxAdded is the most random characters Improve appends to a password.
 	ImproveMaxAdded = 12
+	// ImproveRecommendedAdded is the default for ImproveConfig.MinAdded. Fewer
+	// leaves the result about as guessable as the original password.
+	ImproveRecommendedAdded = 12
 
 	// Scoring thresholds
 	ScoreMax            = 100
@@ -148,6 +151,7 @@ func (c *RotateConfig) Validate() error {
 type ImproveConfig struct {
 	Intensity int // how much of the original changes, MinRotateIntensity..MaxRotateIntensity
 	MinScore  int // score the improved password must reach, ScoreMin..ScoreMax
+	MinAdded  int // random characters always appended, whatever the score, 0..ImproveMaxAdded
 }
 
 // DefaultImproveConfig returns sensible defaults for password improvement.
@@ -155,6 +159,7 @@ func DefaultImproveConfig() ImproveConfig {
 	return ImproveConfig{
 		Intensity: DefaultRotateIntensity,
 		MinScore:  StrongThreshold,
+		MinAdded:  ImproveRecommendedAdded,
 	}
 }
 
@@ -166,6 +171,9 @@ func (c *ImproveConfig) Validate() error {
 	if c.MinScore < ScoreMin || c.MinScore > ScoreMax {
 		return fmt.Errorf(MsgImproveMinScoreInvalid, ErrInvalidConfig, ScoreMin, ScoreMax)
 	}
+	if c.MinAdded < 0 || c.MinAdded > ImproveMaxAdded {
+		return fmt.Errorf(MsgImproveMinAddedInvalid, ErrInvalidConfig, ImproveMaxAdded)
+	}
 	return nil
 }
 
@@ -175,6 +183,7 @@ type ImproveResult struct {
 	ScoreBefore int    `json:"score_before"` // score of the original
 	ScoreAfter  int    `json:"score_after"`  // score of Password
 	Label       string `json:"label"`        // label for ScoreAfter
+	RandomAdded int    `json:"random_added"` // random characters appended; the part of Password an attacker cannot derive from the original
 }
 
 // ScoreResult holds the output of a password strength check.

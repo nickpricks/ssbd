@@ -284,7 +284,7 @@ Two approaches:
 | **Surgical** | `summer2024` to `Summer2024!` | Moderate gain | High |
 | **Aggressive** | `summer2024` to `$uMm3r#2024!kQ` | Large gain | Lower |
 
-**Decision** (2027-01-01): one command with `--intensity`/`-i` 1–5, the same scale as `rotate`. Level 1 is surgical (letter case only, plus added characters); 5 is aggressive. It stops at a target score (`--min-score`, default 60) and is random. A separate `--strength` flag was rejected: two scales for one idea. A per-level cap on added characters was rejected after measuring: `12345678`, `qwerty` and `abc` need 9–10 added characters at any level, so the cap is one constant, 12.
+**Decision** (2027-01-01): one command with `--intensity`/`-i` 1–5, the same scale as `rotate`. Level 1 is surgical (letter case only, plus added characters); 5 is aggressive. It stops at a target score (`--min-score`, default 60) and is random. A separate `--strength` flag was rejected: two scales for one idea. A per-level cap on added characters was rejected after measuring: `12345678`, `qwerty` and `abc` need 9–10 added characters at any level, so the cap is one constant, 12. A security review then showed the score alone is a poor stop rule (`summer2024` plus two random characters scores Strong), so 12 random characters are always appended by default (`--min-added`); fewer is allowed with a warning.
 
 ### Password Vault Design
 
